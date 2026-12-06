@@ -1507,6 +1507,30 @@ textarea.form-input {
   .grid-dashboard { grid-template-columns: 1fr; }
 }
 
+/* ---------- AI Copilot Responsive Layout ---------- */
+.ai-recs-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--space-md);
+}
+
+.ai-copilot-grid {
+  display: grid;
+  grid-template-columns: 290px 1fr;
+  gap: var(--space-md);
+  flex: 1;
+  min-height: 0;
+}
+
+@media (max-width: 1024px) {
+  .ai-recs-grid {
+    grid-template-columns: 1fr;
+  }
+  .ai-copilot-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* ---------- Mobile Navigation Controls ---------- */
 .mobile-menu-btn,
 .mobile-menu-close {

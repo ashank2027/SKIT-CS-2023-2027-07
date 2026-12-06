@@ -1,5 +1,9 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useMemo } from 'react'
+import { useNavigate } from 'react-router-dom'
 import api from '../services/api'
+import useAuth from '../hooks/useAuth'
+import { useGlobalToast } from '../context/ToastContext'
+import { mockDashboardData } from '../data/mockData'
 
 // Pre-configured prompt suggestions
 const SUGGESTED_PROMPTS = [
@@ -23,7 +27,7 @@ const SUGGESTED_PROMPTS = [
   },
   {
     title: 'Transport & Fleet Levers',
-    prompt: 'What are the top decarbonization levers for our vehicle fleet in Munich?',
+    prompt: 'What are the top decarbonization levers for our vehicle fleet?',
     icon: '🚛',
     category: 'Mitigation',
   },
@@ -57,15 +61,63 @@ const DEFAULT_CONVERSATIONS = [
   },
 ]
 
-// Initial seed messages for the active conversation
-const DEFAULT_INITIAL_MESSAGES = [
-  {
-    id: 'msg-0',
-    sender: 'assistant',
-    text: `Hello Daksh. I am your **EcoInsight AI Copilot**, grounded in your enterprise emission ledger, localized emission factors, and C++ scheduler engine telemetry.\n\nI can help you audit Scope 1, 2, and 3 activities, benchmark historical trajectories, and formulate science-based net-zero reduction roadmaps. What would you like to analyze today?`,
-    timestamp: 'Just now',
-  },
-]
+function buildInitialMessages(userName) {
+  const displayName = userName || 'there'
+  return [
+    {
+      id: 'msg-0',
+      sender: 'assistant',
+      text: `Hello ${displayName}. I am your **EcoInsight AI Copilot**, grounded in your enterprise emission ledger, localized emission factors, and C++ scheduler engine telemetry.\n\nI can help you audit Scope 1, 2, and 3 activities, benchmark historical trajectories, and formulate science-based net-zero reduction roadmaps. What would you like to analyze today?`,
+      timestamp: 'Just now',
+    },
+  ]
+}
+
+/**
+ * Derive actionable sustainability recommendations from live dashboard/ledger context.
+ */
+function buildRecommendations(contextData) {
+  const d = contextData || mockDashboardData
+  const total = Number(d.totalEmissions || 0)
+  const topCat = d.highestCategory || { name: 'Electricity', scope: 'Scope 2', value: 0, facility: 'Primary Facility' }
+  const topShare = total > 0 ? Math.round((Number(topCat.value || 0) / total) * 100) : 48
+  const estScope2Savings = (Number(topCat.value || 0) * 0.22).toFixed(1)
+  const scope1Pct = d.ghgAllocation?.scope1 ?? 20
+  const scope3Pct = d.ghgAllocation?.scope3 ?? 32
+
+  return [
+    {
+      id: 'rec-top-source',
+      priority: 'High Impact',
+      badgeClass: 'badge-success',
+      title: `Decarbonize ${topCat.name} (${topShare}% of footprint)`,
+      summary: `Primary driver at ${topCat.facility || 'Primary Facility'} (${Number(topCat.value || 0).toLocaleString()} tCO₂e). Switching to a renewable PPA or green tariff can save ~${estScope2Savings} tCO₂e/yr.`,
+      prompt: `How can we reduce ${topCat.name} (${topCat.scope || 'Scope 2'}) emissions at ${topCat.facility || 'our main facility'} by 20%?`,
+      actionLabel: 'Simulate in Calculator',
+      actionPath: '/calculator',
+    },
+    {
+      id: 'rec-scope1',
+      priority: `Scope 1 • ${scope1Pct}%`,
+      badgeClass: 'badge-warning',
+      title: 'Fleet & Heating Fuel Optimization',
+      summary: 'Transition diesel fleet routes to HVO100 biofuel or EV vans and enable automated HVAC setbacks to cut direct combustion.',
+      prompt: 'Give me a phased 6-month reduction roadmap for our Scope 1 fuel and fleet emissions.',
+      actionLabel: 'Review Ledger',
+      actionPath: '/emissions',
+    },
+    {
+      id: 'rec-scope3',
+      priority: `Scope 3 • ${scope3Pct}%`,
+      badgeClass: 'badge-info',
+      title: 'Supplier & Value-Chain Coverage',
+      summary: 'Consolidate upstream logistics and supplier activity logs via CSV Bulk Import for CSRD ESRS E1 audit readiness.',
+      prompt: 'Which Scope 3 categories should we prioritize for CSRD compliance based on our current data?',
+      actionLabel: 'Import Supplier CSV',
+      actionPath: '/emissions/import',
+    },
+  ]
+}
 
 /**
  * Rich formatted message component that safely parses markdown elements
@@ -86,7 +138,6 @@ function FormattedMessage({ text, isAssistant }) {
     // Code block start/end
     if (line.trim().startsWith('```')) {
       if (inCodeBlock) {
-        // End code block
         const codeText = codeBlockLines.join('\n')
         elements.push(
           <div
@@ -145,11 +196,11 @@ function FormattedMessage({ text, isAssistant }) {
     }
 
     // Bullet points (• or - or *)
-    const bulletMatch = line.match(/^(\s*)([•\-\*])\s+(.*)/)
+    const bulletMatch = line.match(/^(\s*)([•\-*])\s+(.*)/)
     if (bulletMatch) {
       const indentLevel = bulletMatch[1].length > 0 ? 18 : 0
       elements.push(
-        <div key={idx} style={{ display: 'flex', gap: 8, marginLeft: indentLevel, marginY: 2, alignItems: 'flex-start' }}>
+        <div key={idx} style={{ display: 'flex', gap: 8, marginLeft: indentLevel, margin: '2px 0', alignItems: 'flex-start' }}>
           <span style={{ color: 'var(--accent-primary)', fontSize: 13, lineHeight: '20px' }}>•</span>
           <span style={{ flex: 1, lineHeight: '20px' }}>{parseInline(bulletMatch[3])}</span>
         </div>
@@ -161,7 +212,7 @@ function FormattedMessage({ text, isAssistant }) {
     const numberedMatch = line.match(/^(\d+)\.\s+(.*)/)
     if (numberedMatch) {
       elements.push(
-        <div key={idx} style={{ display: 'flex', gap: 8, marginY: 3, alignItems: 'flex-start' }}>
+        <div key={idx} style={{ display: 'flex', gap: 8, margin: '3px 0', alignItems: 'flex-start' }}>
           <span style={{
             background: 'var(--accent-primary-dim)',
             color: 'var(--accent-primary)',
@@ -203,12 +254,10 @@ function FormattedMessage({ text, isAssistant }) {
 
 // Inline parser for bold, code spans, scopes, and badges
 function parseInline(text) {
-  // Regex splitting by bold (**...**) and inline code (`...`)
   const parts = text.split(/(\*\*.*?\*\*|`.*?`)/g)
   return parts.map((part, index) => {
     if (part.startsWith('**') && part.endsWith('**')) {
       const content = part.slice(2, -2)
-      // Highlight GHG scopes with specific colors
       if (content.includes('Scope 1')) {
         return <strong key={index} style={{ color: '#ff7043', fontWeight: 600 }}>{content}</strong>
       }
@@ -242,6 +291,12 @@ function parseInline(text) {
 }
 
 export default function AiCopilot() {
+  const { user } = useAuth()
+  const { showToast } = useGlobalToast()
+  const navigate = useNavigate()
+
+  const [emissionContext, setEmissionContext] = useState(mockDashboardData)
+  const [showRecommendations, setShowRecommendations] = useState(true)
   const [conversations, setConversations] = useState(() => {
     try {
       const local = localStorage.getItem('ecoinsight_ai_conversations')
@@ -256,17 +311,19 @@ export default function AiCopilot() {
   const [messages, setMessages] = useState(() => {
     try {
       const stored = localStorage.getItem(`ecoinsight_ai_messages_${activeConvId}`)
-      return stored ? JSON.parse(stored) : DEFAULT_INITIAL_MESSAGES
+      return stored ? JSON.parse(stored) : buildInitialMessages(user?.name)
     } catch {
-      return DEFAULT_INITIAL_MESSAGES
+      return buildInitialMessages(user?.name)
     }
   })
   const [inputText, setInputText] = useState('')
   const [isLoading, setIsLoading] = useState(false)
+  const [errorState, setErrorState] = useState(null)
   const [copiedId, setCopiedId] = useState(null)
-  const [toastMessage, setToastMessage] = useState(null)
   const messagesEndRef = useRef(null)
   const inputRef = useRef(null)
+
+  const recommendations = useMemo(() => buildRecommendations(emissionContext), [emissionContext])
 
   // Persist conversations list to localStorage
   useEffect(() => {
@@ -288,30 +345,37 @@ export default function AiCopilot() {
 
   useEffect(() => {
     loadBackendConversations()
+    loadLiveEmissionContext()
   }, [])
 
   useEffect(() => {
     scrollToBottom()
-  }, [messages, isLoading])
-
-  const showToast = (msg) => {
-    setToastMessage(msg)
-    setTimeout(() => setToastMessage(null), 3000)
-  }
+  }, [messages, isLoading, errorState])
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }
 
+  const loadLiveEmissionContext = async () => {
+    try {
+      const dash = await api.getDashboard()
+      if (dash && dash.totalEmissions !== undefined) {
+        setEmissionContext(dash)
+      }
+    } catch {
+      // Retain mockDashboardData fallback when backend is unavailable
+    }
+  }
+
   const loadBackendConversations = async () => {
     try {
       const res = await api.getConversations()
-      if (res && res.data && res.data.length > 0) {
-        // Merge backend conversations with local list without duplicates
+      const list = res?.data || res
+      if (Array.isArray(list) && list.length > 0) {
         setConversations(prev => {
           const ids = new Set(prev.map(c => c.id))
-          const newFromApi = res.data.filter(c => !ids.has(c.id))
-          return [...prev, ...newFromApi]
+          const newFromApi = list.filter(c => !ids.has(c.id))
+          return [...newFromApi, ...prev]
         })
       }
     } catch {
@@ -322,17 +386,23 @@ export default function AiCopilot() {
   const handleSelectConversation = async (convId) => {
     if (convId === activeConvId) return
     setActiveConvId(convId)
+    setErrorState(null)
     setIsLoading(true)
 
-    // First load from localStorage for instant responsive transition
     try {
       const localMsgs = localStorage.getItem(`ecoinsight_ai_messages_${convId}`)
       if (localMsgs) {
         setMessages(JSON.parse(localMsgs))
       } else {
         const res = await api.getConversation(convId)
-        if (res && res.messages && res.messages.length > 0) {
-          setMessages(res.messages)
+        const remoteMsgs = res?.messages || res?.data?.messages
+        if (Array.isArray(remoteMsgs) && remoteMsgs.length > 0) {
+          setMessages(remoteMsgs.map((m, idx) => ({
+            id: m.id || `msg-${idx}`,
+            sender: m.role === 'user' || m.sender === 'user' ? 'user' : 'assistant',
+            text: m.content || m.text || '',
+            timestamp: m.created_at ? new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Recent',
+          })))
         } else {
           setMessages([
             {
@@ -344,7 +414,11 @@ export default function AiCopilot() {
           ])
         }
       }
-    } catch {
+    } catch (err) {
+      setErrorState({
+        message: err.message || 'Unable to fetch conversation history from server.',
+        lastQuery: null,
+      })
       setMessages([
         {
           id: `msg-${Date.now()}`,
@@ -370,7 +444,7 @@ export default function AiCopilot() {
       {
         id: `msg-welcome-${Date.now()}`,
         sender: 'assistant',
-        text: `Started a new EcoInsight session. Ask questions about your facility emissions, emission factors, or ask me to draft a reduction roadmap.`,
+        text: `Started a new EcoInsight session for **${user?.organization || 'your organization'}**. Ask questions about your facility emissions (${Number(emissionContext.totalEmissions || 0).toLocaleString()} tCO₂e tracked), emission factors, or ask me to draft a reduction roadmap.`,
         timestamp: 'Just now',
       },
     ]
@@ -378,17 +452,20 @@ export default function AiCopilot() {
     setConversations([newConv, ...conversations])
     setActiveConvId(newId)
     setMessages(welcomeMsg)
+    setErrorState(null)
     try {
       localStorage.setItem(`ecoinsight_ai_messages_${newId}`, JSON.stringify(welcomeMsg))
-    } catch {}
+    } catch {
+      // Ignore storage quota errors
+    }
     if (inputRef.current) inputRef.current.focus()
-    showToast('New session created')
+    showToast('New session created', 'success')
   }
 
   const handleDeleteConversation = (e, convId) => {
     e.stopPropagation()
     if (conversations.length <= 1) {
-      showToast('Cannot delete the only remaining session')
+      showToast('Cannot delete the only remaining session', 'warning')
       return
     }
 
@@ -396,33 +473,38 @@ export default function AiCopilot() {
     setConversations(filtered)
     try {
       localStorage.removeItem(`ecoinsight_ai_messages_${convId}`)
-    } catch {}
+    } catch {
+      // Ignore storage errors
+    }
 
     if (activeConvId === convId) {
       const nextActive = filtered[0]?.id || 'conv-1'
       setActiveConvId(nextActive)
+      setErrorState(null)
       try {
         const nextMsgs = localStorage.getItem(`ecoinsight_ai_messages_${nextActive}`)
-        setMessages(nextMsgs ? JSON.parse(nextMsgs) : DEFAULT_INITIAL_MESSAGES)
+        setMessages(nextMsgs ? JSON.parse(nextMsgs) : buildInitialMessages(user?.name))
       } catch {
-        setMessages(DEFAULT_INITIAL_MESSAGES)
+        setMessages(buildInitialMessages(user?.name))
       }
     }
-    showToast('Session deleted')
+    showToast('Session deleted', 'success')
   }
 
   const handleExportChat = () => {
     const active = conversations.find(c => c.id === activeConvId)
     const title = active?.title || 'EcoInsight_AI_Audit_Chat'
+    const auditorName = user?.name || 'Sustainability Lead'
     const markdownLines = [
       `# 🤖 EcoInsight AI Copilot — Session Transcript`,
+      `**Organization:** ${user?.organization || 'EcoInsight Enterprise'}`,
       `**Session Title:** ${title}`,
       `**Exported At:** ${new Date().toLocaleString()}`,
-      `**Model:** Google Gemini 1.5 Enterprise Carbon Scope RAG`,
+      `**Model:** Google Gemini Enterprise Carbon Scope RAG`,
       `---`,
       '',
       ...messages.map(m => {
-        const sender = m.sender === 'assistant' ? '🤖 **EcoInsight AI Copilot**' : '👤 **Auditor / Daksh Modi**'
+        const sender = m.sender === 'assistant' ? '🤖 **EcoInsight AI Copilot**' : `👤 **${auditorName}**`
         return `### ${sender} (${m.timestamp})\n\n${m.text}\n\n---`
       }),
     ]
@@ -436,64 +518,136 @@ export default function AiCopilot() {
     a.click()
     document.body.removeChild(a)
     URL.revokeObjectURL(url)
-    showToast('Transcript exported to markdown (.md)')
+    showToast('Transcript exported to markdown (.md)', 'success')
   }
 
-  const handleSendMessage = async (textToSend = null) => {
+  // Domain-specific intelligent response synthesizer grounded in live emissionContext
+  const generateLocalAnswer = (query) => {
+    const q = query.toLowerCase()
+    const d = emissionContext || mockDashboardData
+    const total = Number(d.totalEmissions || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })
+    const top = d.highestCategory || { name: 'Purchased Electricity', scope: 'Scope 2', value: 5988, facility: 'Primary Facility' }
+    const topVal = Number(top.value || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })
+    const topPct = d.totalEmissions > 0 ? ((Number(top.value || 0) / Number(d.totalEmissions)) * 100).toFixed(1) : '48.1'
+    const s1 = d.ghgAllocation?.scope1 ?? 20
+    const s2 = d.ghgAllocation?.scope2 ?? 48
+    const s3 = d.ghgAllocation?.scope3 ?? 32
+    const targetDrop = (Number(top.value || 0) * 0.15).toFixed(1)
+
+    if (q.includes('highest') || q.includes('peak') || q.includes('q3') || q.includes('largest')) {
+      return `Based on your emissions ledger for **${user?.organization || 'your organization'}**:\n\n• **Highest Category:** ${top.name} (**${top.scope || 'Scope 2'}**) totaling **${topVal} tCO₂e** (${topPct}% of organizational total of ${total} tCO₂e).\n• **Primary Source:** ${top.facility || 'Primary Facility'}.\n• **Top Breakdown Items:** ${(d.categoryBreakdown || []).slice(0, 3).map(c => `${c.name} (${Number(c.value).toLocaleString()} tCO₂e)`).join(', ')}.\n\n*Recommendation:* Transitioning ${top.facility || 'your primary facility'} to a renewable Power Purchase Agreement (PPA) will deliver the fastest reduction in your overall footprint.`
+    }
+
+    if (q.includes('scope 2') || q.includes('reduc') || q.includes('electricity') || q.includes('15%') || q.includes('20%')) {
+      return `To achieve a **15% reduction in ${top.name} (${top.scope || 'Scope 2'})** (~**${targetDrop} tCO₂e** saved):\n\n1. **Virtual PPA / Green Tariff:** Procure renewable Energy Attribute Certificates (EACs/Guarantees of Origin) for ${top.facility || 'your main facilities'}.\n2. **HVAC & Server Optimization:** Implement automated off-hours setbacks and variable-speed drives, delivering an estimated 4–6% demand drop.\n3. **On-Site Solar Assessment:** Evaluate rooftop PV arrays to offset baseline grid kWh consumption.\n\nYou can model exact savings in the **Carbon Calculator** or schedule a projection in **Forecast**.`
+    }
+
+    if (q.includes('summary') || q.includes('audit') || q.includes('report') || q.includes('board')) {
+      return `### 🌿 Executive GHG Accounting Audit Summary\n\n• **Organization:** ${user?.organization || 'EcoInsight Enterprise'}\n• **Total Tracked Emissions:** **${total} tCO₂e**\n• **GHG Protocol Allocation:**\n  - **Scope 1 (Direct):** ${s1}% — Natural gas & Fleet diesel\n  - **Scope 2 (Indirect Energy):** ${s2}% — Purchased grid electricity\n  - **Scope 3 (Value Chain):** ${s3}% — Logistics, supply chain & waste\n• **Highest Exposure:** ${top.name} (${topVal} tCO₂e at ${top.facility || 'Primary Facility'})\n• **Audit Verification Status:** Validated against localized DEFRA/IEA/IPCC emission factors.`
+    }
+
+    if (q.includes('fleet') || q.includes('transport') || q.includes('munich') || q.includes('diesel') || q.includes('scope 1') || q.includes('fuel')) {
+      return `### 🚛 Scope 1 Fleet & Fuel Decarbonization Assessment\n\n• **Current Scope 1 Share:** **${s1}%** of your **${total} tCO₂e** total footprint.\n• **Recommended Interventions:**\n  1. **Route Optimization:** Telemetry-based route clustering cuts deadhead mileage by ~8.5%.\n  2. **HVO100 Biofuel Transition:** Drop-in renewable diesel reduces well-to-wheel emissions by up to 85% without retrofitting.\n  3. **EV Fleet Phase-In:** Replacing light commercial diesel vans with EVs charged on green tariffs eliminates tailpipe emissions.`
+    }
+
+    if (q.includes('csrd') || q.includes('scope 3') || q.includes('esrs') || q.includes('compliance')) {
+      return `### 🌐 CSRD ESRS E1 & GHG Protocol Scope 3 Guidance\n\nUnder the **EU Corporate Sustainability Reporting Directive (CSRD)** and **ESRS E1 Climate Standard**, Scope 3 currently represents **${s3}%** of your tracked footprint. Prioritize these categories:\n\n1. **Category 1 (Purchased Goods & Services):** Embedded carbon across hardware and raw materials.\n2. **Category 4 (Upstream Transportation):** Freight, shipping, and intermodal logistics.\n3. **Category 6 (Business Travel):** Commercial aviation and rail journeys.\n4. **Category 5 (Waste Generated in Operations):** Landfill vs recycling diversion.\n\n*Action Point:* Import batch supplier emissions directly via **CSV Bulk Import** (\`/emissions/import\`).`
+    }
+
+    return `I analyzed your query against **${user?.organization || 'your organization'}'s** active emissions context.\n\nYou are currently tracking **${total} tCO₂e**, with **${top.name} (${top.scope || 'Scope 2'})** as your largest category (**${topVal} tCO₂e**). All records logged through the Emissions Hub or CSV Bulk Import are mapped to GHG Protocol scopes.\n\nAsk me about facility benchmarks, Scope 1/2/3 reduction scenarios, or board audit summaries.`
+  }
+
+  const handleSendMessage = async (textToSend = null, { appendUserMessage = true } = {}) => {
     const query = (textToSend || inputText).trim()
     if (!query || isLoading) return
 
-    const userMessage = {
-      id: `msg-${Date.now()}`,
-      sender: 'user',
-      text: query,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    setErrorState(null)
+
+    let nextMessages = messages
+    if (appendUserMessage) {
+      const userMessage = {
+        id: `msg-${Date.now()}`,
+        sender: 'user',
+        text: query,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      }
+      nextMessages = [...messages, userMessage]
+      setMessages(nextMessages)
+      setInputText('')
+
+      setConversations(prev =>
+        prev.map(c => {
+          if (c.id === activeConvId) {
+            return {
+              ...c,
+              title: messages.length <= 1 ? query.slice(0, 36) + (query.length > 36 ? '…' : '') : c.title,
+              updatedAt: 'Just now',
+              messageCount: (c.messageCount || 0) + 1,
+            }
+          }
+          return c
+        })
+      )
     }
 
-    const nextMessages = [...messages, userMessage]
-    setMessages(nextMessages)
-    setInputText('')
     setIsLoading(true)
-
-    // Update conversation title and count
-    setConversations(prev =>
-      prev.map(c => {
-        if (c.id === activeConvId) {
-          return {
-            ...c,
-            title: messages.length <= 1 ? query.slice(0, 36) + (query.length > 36 ? '…' : '') : c.title,
-            updatedAt: 'Just now',
-            messageCount: (c.messageCount || 0) + 1,
-          }
-        }
-        return c
-      })
-    )
 
     try {
       const response = await api.aiChat(query, activeConvId)
-      const assistantText = response?.reply || response?.data?.reply || generateLocalAnswer(query)
+
+      // When backend is offline, api.request returns null -> synthesize locally using live context
+      const backendReply =
+        response?.reply ||
+        response?.data?.reply ||
+        response?.message ||
+        response?.answer ||
+        response?.content
+
+      const assistantText = backendReply || generateLocalAnswer(query)
+
+      // Sync backend-created conversationId if returned
+      const returnedConvId = response?.conversationId || response?.data?.conversationId
+      if (returnedConvId && returnedConvId !== activeConvId) {
+        setConversations(prev =>
+          prev.map(c => (c.id === activeConvId ? { ...c, id: returnedConvId } : c))
+        )
+        setActiveConvId(returnedConvId)
+      }
 
       const assistantMessage = {
         id: `msg-resp-${Date.now()}`,
         sender: 'assistant',
         text: assistantText,
+        offlineMode: !backendReply,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       }
 
       setMessages([...nextMessages, assistantMessage])
-    } catch {
-      // Resilient local intelligent generator based on EcoInsight domain data
-      const assistantMessage = {
-        id: `msg-resp-${Date.now()}`,
-        sender: 'assistant',
-        text: generateLocalAnswer(query),
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      }
-      setMessages([...nextMessages, assistantMessage])
+    } catch (err) {
+      setErrorState({
+        message: err.message || 'AI Copilot request failed. Please retry or use local ledger synthesis.',
+        lastQuery: query,
+      })
+      showToast(err.message || 'AI Copilot error', 'error')
     } finally {
       setIsLoading(false)
     }
+  }
+
+  const handleUseLocalFallback = () => {
+    if (!errorState?.lastQuery) {
+      setErrorState(null)
+      return
+    }
+    const assistantMessage = {
+      id: `msg-resp-${Date.now()}`,
+      sender: 'assistant',
+      text: generateLocalAnswer(errorState.lastQuery),
+      offlineMode: true,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    }
+    setMessages(prev => [...prev, assistantMessage])
+    setErrorState(null)
   }
 
   const handleKeyDown = (e) => {
@@ -506,81 +660,94 @@ export default function AiCopilot() {
   const copyToClipboard = (text, id) => {
     navigator.clipboard.writeText(text)
     setCopiedId(id)
-    showToast('Copied to clipboard!')
+    showToast('Copied to clipboard!', 'success')
     setTimeout(() => setCopiedId(null), 2000)
-  }
-
-  // Domain-specific intelligent response synthesizer when backend is offline
-  const generateLocalAnswer = (query) => {
-    const q = query.toLowerCase()
-
-    if (q.includes('highest') || q.includes('peak') || q.includes('q3')) {
-      return `Based on your PostgreSQL emissions ledger for **Q3 2026**:\n\n• **Highest Category:** Purchased Electricity (**Scope 2**) totaling **5,988.00 tCO₂e** (48.1% of organizational total).\n• **Primary Source:** Frankfurt Data Center Grid Power (500,000 kWh consumption, localized grid emission factor: 0.385 kg CO₂e/kWh).\n• **Second Highest:** Commercial Vehicle Fleet (**Scope 1**) with 1,620.00 tCO₂e.\n\n*Recommendation:* Transitioning the Frankfurt facility to a Power Purchase Agreement (PPA) for guaranteed solar/wind origin will eliminate ~78% of your Scope 2 footprint.`
-    }
-
-    if (q.includes('scope 2') || q.includes('reduc') || q.includes('electricity') || q.includes('15%')) {
-      return `To achieve a **15% reduction in Scope 2 Electricity emissions** (~898 tCO₂e reduction):\n\n1. **Virtual PPA / Green Tariff:** Procure renewable Energy Attribute Certificates (EACs/Guarantees of Origin) for the Frankfurt and Berlin administrative sites.\n2. **HVAC & Server Optimization:** Implement automated night setbacks on HVAC in facilities, delivering an estimated 4.2% demand drop.\n3. **Facility Solar Installation:** Assess rooftop solar array at Munich operations (estimated yield: 280 MWh/year, offsetting ~107.8 tCO₂e annually).\n\nWould you like me to schedule a formal forecast scenario simulation via the C++ scheduler?`
-    }
-
-    if (q.includes('summary') || q.includes('audit') || q.includes('report') || q.includes('board')) {
-      return `### 🌿 Executive GHG Accounting Audit Summary (Trailing 12 Months)\n\n• **Total Enterprise Emissions:** **12,450.80 tCO₂e**\n• **GHG Protocol Allocation:**\n  - **Scope 1 (Direct):** 20% (2,490.16 tCO₂e) — Natural gas & Fleet diesel\n  - **Scope 2 (Indirect Energy):** 48% (5,976.38 tCO₂e) — Purchased grid electricity\n  - **Scope 3 (Value Chain):** 32% (3,984.26 tCO₂e) — Logistics, supply chain & waste\n• **Audit Verification Status:** Verified via localized emission factors (DEFRA 2026 & IEA database).\n• **Reduction Target:** On track for -15% YoY net-zero trajectory.`
-    }
-
-    if (q.includes('fleet') || q.includes('transport') || q.includes('munich') || q.includes('diesel')) {
-      return `### 🚛 Fleet Decarbonization Assessment (Munich Operations)\n\n• **Current Footprint:** 12,000 liters Diesel consumed in September 2026 = **31.44 tCO₂e**.\n• **Recommended Interventions:**\n  1. **Route Optimization:** Route clustering via telemetry will reduce deadhead mileage by ~8.5%.\n  2. **HVO100 Biofuel Transition:** Immediate drop-in renewable diesel substitution reduces lifecycle emissions by up to 85% without vehicle fleet retrofitting.\n  3. **Phase-in EV Delivery Vans:** Piloting 4 light-commercial electric vehicles will save 12.8 tCO₂e/year.`
-    }
-
-    if (q.includes('csrd') || q.includes('scope 3') || q.includes('esrs') || q.includes('compliance')) {
-      return `### 🌐 CSRD ESRS E1 & GHG Protocol Scope 3 Guidance\n\nUnder the **EU Corporate Sustainability Reporting Directive (CSRD)** and **ESRS E1 Climate Standard**, the following Scope 3 categories are prioritized for EcoInsight reporting:\n\n1. **Category 1 (Purchased Goods & Services):** Embedded carbon across hardware and raw materials supply chain.\n2. **Category 4 (Upstream Transportation):** Freight, shipping, and intermodal transport.\n3. **Category 6 (Business Travel):** Commercial aviation and rail journeys.\n4. **Category 7 (Employee Commuting):** Hybrid workforce commuting footprint.\n\n*Action Point:* You can import batch supplier emissions via the CSV Bulk Ingestion module.`
-    }
-
-    return `I have analyzed your query against the active EcoInsight emissions records.\n\nYour organization is currently operating at **12,450.80 tCO₂e** with **Scope 2** being your primary area of exposure. All activity data entered through the Emissions Hub or CSV Ingestion pipeline has been validated according to GHG Protocol Corporate Standards.\n\nYou can ask me specific questions regarding facility benchmarks, reduction scenarios, or compliance reporting formats (CSRD, GHG Protocol, SEC Climate).`
   }
 
   const activeConv = conversations.find(c => c.id === activeConvId)
 
   return (
-    <div className="fade-in" style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 120px)' }}>
-      {/* Toast Notification */}
-      {toastMessage && (
-        <div className="toast success" style={{ position: 'fixed', top: 20, right: 20, zIndex: 9999 }}>
-          ✓ {toastMessage}
-        </div>
-      )}
-
+    <div className="fade-in" style={{ display: 'flex', flexDirection: 'column', minHeight: 'calc(100vh - 120px)' }}>
       {/* Page Header */}
       <div className="page-header" style={{ marginBottom: 'var(--space-md)' }}>
         <div className="page-header-top">
           <div>
-            <h1 className="page-title" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <h1 className="page-title" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               🤖 EcoInsight AI Copilot
               <span className="badge badge-success" style={{ fontSize: 10, letterSpacing: 0.5 }}>
                 GEMINI GROUNDED
               </span>
             </h1>
             <p className="page-description">
-              Enterprise generative intelligence for GHG Protocol accounting, audit queries, and science-based decarbonization planning.
+              Enterprise generative intelligence for GHG Protocol accounting, audit queries, and science-based decarbonization recommendations.
             </p>
           </div>
-          <div className="page-header-actions" style={{ display: 'flex', gap: 8 }}>
-            <button className="btn btn-secondary btn-sm" onClick={handleExportChat} title="Export this chat as Markdown document">
+          <div className="page-header-actions" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setShowRecommendations(prev => !prev)}
+            >
+              {showRecommendations ? '✨ Hide Recommendations' : '✨ Show Recommendations'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={handleExportChat}
+              title="Export this chat as Markdown document"
+            >
               📥 Export Chat (.md)
             </button>
-            <button className="btn btn-primary btn-sm" onClick={handleNewConversation}>
+            <button type="button" className="btn btn-primary btn-sm" onClick={handleNewConversation}>
               + New Session
             </button>
           </div>
         </div>
       </div>
 
+      {/* Data-Backed AI Sustainability Recommendations (Section 3L & Phase 9) */}
+      {showRecommendations && (
+        <div className="ai-recs-grid" style={{ marginBottom: 'var(--space-md)' }}>
+          {recommendations.map((rec) => (
+            <div key={rec.id} className="card" style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <span className={`badge ${rec.badgeClass}`} style={{ fontSize: 10 }}>{rec.priority}</span>
+                <button
+                  type="button"
+                  onClick={() => navigate(rec.actionPath)}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: 'var(--accent-secondary)',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    padding: 0,
+                  }}
+                >
+                  {rec.actionLabel} ➔
+                </button>
+              </div>
+              <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-primary)' }}>{rec.title}</div>
+              <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.45, flex: 1 }}>
+                {rec.summary}
+              </div>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={() => handleSendMessage(rec.prompt)}
+                disabled={isLoading}
+                style={{ alignSelf: 'flex-start', fontSize: 11 }}
+              >
+                ✨ Analyze in Copilot
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Main Two-Column Layout */}
-      <div style={{
-        display: 'grid',
-        gridTemplateColumns: '290px 1fr',
-        gap: 'var(--space-md)',
-        flex: 1,
-        minHeight: 0,
-      }}>
+      <div className="ai-copilot-grid">
         {/* Left Column: Conversation Sidebar */}
         <div className="card" style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
           <div className="card-header" style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-primary)' }}>
@@ -589,6 +756,7 @@ export default function AiCopilot() {
                 Audit Sessions ({conversations.length})
               </span>
               <button
+                type="button"
                 className="btn btn-sm btn-ghost"
                 onClick={handleNewConversation}
                 style={{ fontSize: 11, color: 'var(--accent-primary)', padding: '2px 6px', background: 'none', border: 'none', cursor: 'pointer' }}
@@ -614,7 +782,6 @@ export default function AiCopilot() {
                     cursor: 'pointer',
                     transition: 'all var(--transition-fast)',
                     position: 'relative',
-                    group: 'conversation-item',
                   }}
                   onMouseEnter={(e) => {
                     if (!isActive) e.currentTarget.style.background = 'var(--bg-card-hover)'
@@ -637,8 +804,10 @@ export default function AiCopilot() {
                     </div>
                     {conversations.length > 1 && (
                       <button
+                        type="button"
                         onClick={(e) => handleDeleteConversation(e, conv.id)}
                         title="Delete session"
+                        aria-label={`Delete ${conv.title}`}
                         style={{
                           background: 'none',
                           border: 'none',
@@ -683,14 +852,16 @@ export default function AiCopilot() {
           }}>
             <span style={{ color: 'var(--accent-primary)', fontSize: 16 }}>●</span>
             <div>
-              <div style={{ color: 'var(--text-primary)', fontWeight: 600 }}>Google Gemini 1.5 Pro</div>
-              <div style={{ fontSize: 10 }}>Enterprise Carbon Scope RAG • Telemetry Grounded</div>
+              <div style={{ color: 'var(--text-primary)', fontWeight: 600 }}>Gemini Carbon RAG</div>
+              <div style={{ fontSize: 10 }}>
+                {Number(emissionContext.totalEmissions || 0).toLocaleString()} tCO₂e Ledger Grounded
+              </div>
             </div>
           </div>
         </div>
 
         {/* Right Column: Chat Stream & Input Area */}
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', minHeight: 460 }}>
           {/* Chat Stream Header */}
           <div style={{
             padding: '12px 20px',
@@ -699,8 +870,9 @@ export default function AiCopilot() {
             alignItems: 'center',
             justifyContent: 'space-between',
             background: 'var(--bg-card)',
+            gap: 10,
           }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
               <div style={{
                 width: 32,
                 height: 32,
@@ -711,11 +883,12 @@ export default function AiCopilot() {
                 alignItems: 'center',
                 justifyContent: 'center',
                 fontSize: 16,
+                flexShrink: 0,
               }}>
                 🤖
               </div>
-              <div>
-                <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                   {activeConv?.title || 'Carbon Intelligence Session'}
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
@@ -724,15 +897,19 @@ export default function AiCopilot() {
               </div>
             </div>
 
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexShrink: 0 }}>
               <button
+                type="button"
                 className="btn btn-sm btn-outline"
                 onClick={() => {
-                  setMessages(DEFAULT_INITIAL_MESSAGES)
+                  setMessages(buildInitialMessages(user?.name))
+                  setErrorState(null)
                   try {
-                    localStorage.setItem(`ecoinsight_ai_messages_${activeConvId}`, JSON.stringify(DEFAULT_INITIAL_MESSAGES))
-                  } catch {}
-                  showToast('Session messages reset')
+                    localStorage.setItem(`ecoinsight_ai_messages_${activeConvId}`, JSON.stringify(buildInitialMessages(user?.name)))
+                  } catch {
+                    // Ignore storage errors
+                  }
+                  showToast('Session messages reset', 'info')
                 }}
                 title="Reset messages in current session"
                 style={{ fontSize: 11 }}
@@ -760,6 +937,7 @@ export default function AiCopilot() {
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 8 }}>
                   {SUGGESTED_PROMPTS.map((item, idx) => (
                     <button
+                      type="button"
                       key={idx}
                       onClick={() => handleSendMessage(item.prompt)}
                       style={{
@@ -861,6 +1039,7 @@ export default function AiCopilot() {
                       {isAssistant && (
                         <>
                           <button
+                            type="button"
                             onClick={() => copyToClipboard(msg.text, msg.id)}
                             style={{
                               background: 'none',
@@ -874,7 +1053,9 @@ export default function AiCopilot() {
                             {copiedId === msg.id ? '✓ Copied' : '📋 Copy'}
                           </button>
                           <span>•</span>
-                          <span style={{ color: 'var(--accent-primary)', fontSize: 10 }}>GHG Verified</span>
+                          <span style={{ color: msg.offlineMode ? 'var(--accent-secondary)' : 'var(--accent-primary)', fontSize: 10 }}>
+                            {msg.offlineMode ? 'Ledger Grounded (Local)' : 'GHG Verified'}
+                          </span>
                         </>
                       )}
                     </div>
@@ -928,8 +1109,57 @@ export default function AiCopilot() {
                 }}>
                   <div className="loader" style={{ width: 14, height: 14, borderWidth: 2 }}></div>
                   <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                    Synthesizing carbon telemetry via Gemini 1.5 RAG engine...
+                    Synthesizing carbon telemetry via Gemini RAG engine...
                   </span>
+                </div>
+              </div>
+            )}
+
+            {/* Explicit Error State Banner (Contract Section 13) */}
+            {errorState && !isLoading && (
+              <div
+                role="alert"
+                style={{
+                  padding: '12px 16px',
+                  borderRadius: 'var(--radius-sm)',
+                  background: 'var(--accent-danger-dim)',
+                  border: '1px solid rgba(255, 82, 82, 0.35)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div style={{ fontSize: 12, color: 'var(--accent-danger)' }}>
+                  <strong>⚠ Request Error:</strong> {errorState.message}
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  {errorState.lastQuery && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-secondary"
+                        onClick={() => handleSendMessage(errorState.lastQuery, { appendUserMessage: false })}
+                      >
+                        ↻ Retry
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline"
+                        onClick={handleUseLocalFallback}
+                      >
+                        Use Local Context
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline"
+                    onClick={() => setErrorState(null)}
+                  >
+                    Dismiss
+                  </button>
                 </div>
               </div>
             )}
@@ -957,6 +1187,7 @@ export default function AiCopilot() {
                 ref={inputRef}
                 type="text"
                 className="form-input"
+                aria-label="Ask AI Copilot a sustainability question"
                 placeholder="Ask about emissions, reduction levers, or GHG Protocol scopes..."
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
@@ -971,6 +1202,7 @@ export default function AiCopilot() {
                 }}
               />
               <button
+                type="button"
                 className="btn btn-primary"
                 onClick={() => handleSendMessage()}
                 disabled={!inputText.trim() || isLoading}
