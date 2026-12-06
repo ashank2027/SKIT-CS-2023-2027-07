@@ -55,7 +55,7 @@ function formatFileSize(bytes) {
 }
 
 // ── Main Component ─────────────────────────────────────────────────────────
-export default function Emissions() {
+export default function Emissions({ initialOpenCSV = false }) {
   const [emissions, setEmissions] = useState([])
   const [categories, setCategories] = useState([])
   const [loading, setLoading] = useState(true)
@@ -102,6 +102,12 @@ export default function Emissions() {
     loadData()
   }, [])
 
+  useEffect(() => {
+    if (initialOpenCSV) {
+      openCSVModal()
+    }
+  }, [initialOpenCSV])
+
   const loadData = async () => {
     try {
       const [emRes, catRes] = await Promise.all([
@@ -131,12 +137,12 @@ export default function Emissions() {
   const openEditModal = (record) => {
     setEditingRecord(record)
     setForm({
-      category: record.category,
-      activity: record.activity,
-      quantity: record.quantity.toString(),
-      unit: record.unit,
-      date: record.date,
-      location: record.location,
+      category: record.category || '',
+      activity: record.activity || '',
+      quantity: String(record.quantity ?? ''),
+      unit: record.unit || '',
+      date: record.date ? String(record.date).slice(0, 10) : '',
+      location: record.location || '',
     })
     setShowModal(true)
   }
@@ -151,11 +157,15 @@ export default function Emissions() {
     try {
       if (editingRecord) {
         const result = await api.updateEmission(editingRecord.id, form)
-        if (result) {
-          setEmissions(emissions.map(em => em.id === editingRecord.id ? { ...em, ...form, quantity: Number(form.quantity) } : em))
-        } else {
-          setEmissions(emissions.map(em => em.id === editingRecord.id ? { ...em, ...form, quantity: Number(form.quantity) } : em))
-        }
+        const updatedRecord = result?.id
+          ? result
+          : {
+              ...editingRecord,
+              ...form,
+              quantity: Number(form.quantity),
+              co2e: Number((Number(form.quantity) * (Number(editingRecord.emission_factor) || 0.000385)).toFixed(2)),
+            }
+        setEmissions(emissions.map(em => (em.id === editingRecord.id ? updatedRecord : em)))
         showToast('Emission record updated successfully', 'success')
       } else {
         const result = await api.createEmission(form)
