@@ -87,6 +87,7 @@ const TAB_PRESETS = {
 export default function Dashboard() {
   const navigate = useNavigate()
   const [data, setData] = useState(null)
+  const [isLiveData, setIsLiveData] = useState(false)
   const [loading, setLoading] = useState(true)
   const [activeTab, setActiveTab] = useState('Q3 2026')
   const [autoRefresh, setAutoRefresh] = useState(false)
@@ -121,13 +122,19 @@ export default function Dashboard() {
     setTimeout(() => setToast(null), 3500)
   }
 
-  const loadDashboard = async () => {
+  const loadDashboard = async (range = activeTab) => {
     try {
       const [response, tasksResponse] = await Promise.all([
-        api.getDashboard(),
+        api.getDashboard({ range }),
         api.getTasks(),
       ])
-      setData(response || mockDashboardData)
+      if (response) {
+        setData(response)
+        setIsLiveData(true)
+      } else {
+        setData(mockDashboardData)
+        setIsLiveData(false)
+      }
       const taskList = tasksResponse?.data || tasksResponse || []
       if (Array.isArray(taskList) && taskList.length > 0) {
         setWorkers(taskList.map((t, i) => ({
@@ -142,6 +149,7 @@ export default function Dashboard() {
       }
     } catch {
       setData(mockDashboardData)
+      setIsLiveData(false)
     } finally {
       setLoading(false)
     }
@@ -191,7 +199,7 @@ export default function Dashboard() {
     }
     setQuickAddLoading(true)
     try {
-      await api.createEmission({
+      const created = await api.createEmission({
         category: quickAddForm.category || 'Electricity',
         activity: quickAddForm.activity,
         quantity: Number(quickAddForm.quantity),
@@ -199,14 +207,12 @@ export default function Dashboard() {
         location: quickAddForm.location || 'Default Facility',
         date: new Date().toISOString().split('T')[0],
       })
-      showToast('Emission record logged successfully!', 'success')
+      showToast(created ? 'Emission record logged successfully!' : 'Record saved locally (backend offline)', created ? 'success' : 'info')
       setShowQuickAdd(false)
       setQuickAddForm({ category: '', activity: '', quantity: '', unit: 'kWh', location: '' })
-      loadDashboard()
-    } catch {
-      showToast('Record saved locally (backend offline)', 'success')
-      setShowQuickAdd(false)
-      setQuickAddForm({ category: '', activity: '', quantity: '', unit: 'kWh', location: '' })
+      loadDashboard(activeTab)
+    } catch (err) {
+      showToast(err.message || 'Failed to log emission record', 'error')
     } finally {
       setQuickAddLoading(false)
     }
@@ -214,12 +220,13 @@ export default function Dashboard() {
 
   const handleTabChange = (tab) => {
     setActiveTab(tab)
+    loadDashboard(tab)
     showToast(`Filter applied: ${tab}`)
   }
 
   const handleExportAuditPack = () => {
     const rawData = data || mockDashboardData
-    const preset = TAB_PRESETS[activeTab] || {}
+    const preset = isLiveData ? {} : (TAB_PRESETS[activeTab] || {})
     const auditPack = {
       metadata: {
         system: 'EcoInsight Carbon Intelligence Platform',
@@ -265,21 +272,22 @@ export default function Dashboard() {
   }
 
   const d = data || mockDashboardData
-  const activeMetrics = TAB_PRESETS[activeTab] || {}
+  const activeMetrics = isLiveData ? {} : (TAB_PRESETS[activeTab] || {})
 
-  // Apply active tab overrides for metrics
-  const totalEmissions = activeMetrics.totalEmissions !== undefined ? activeMetrics.totalEmissions : d.totalEmissions
-  const currentPeriod = activeMetrics.currentPeriod !== undefined ? activeMetrics.currentPeriod : d.currentPeriod
-  const netZeroCap = activeMetrics.netZeroCap !== undefined ? activeMetrics.netZeroCap : d.netZeroCap
-  const factorConfidence = activeMetrics.factorConfidence !== undefined ? activeMetrics.factorConfidence : d.factorConfidence
-  const highestCategory = activeMetrics.highestCategory || d.highestCategory
-  const actualYTD = activeMetrics.actualYTD !== undefined ? activeMetrics.actualYTD : d.actualYTD
-  const projectedQ4 = activeMetrics.projectedQ4 !== undefined ? activeMetrics.projectedQ4 : d.projectedQ4
+  // Apply active tab overrides only in offline preset mode so live DB metrics are preserved
+  const totalEmissions = Number(activeMetrics.totalEmissions !== undefined ? activeMetrics.totalEmissions : d.totalEmissions) || 0
+  const currentPeriod = Number(activeMetrics.currentPeriod !== undefined ? activeMetrics.currentPeriod : d.currentPeriod) || 0
+  const netZeroCap = Number(activeMetrics.netZeroCap !== undefined ? activeMetrics.netZeroCap : d.netZeroCap) || 0
+  const factorConfidence = Number(activeMetrics.factorConfidence !== undefined ? activeMetrics.factorConfidence : d.factorConfidence) || 0
+  const highestCategory = activeMetrics.highestCategory || d.highestCategory || { name: 'None', scope: 'Scope 2', value: 0, facility: 'Primary Facility' }
+  const actualYTD = Number(activeMetrics.actualYTD !== undefined ? activeMetrics.actualYTD : d.actualYTD) || 0
+  const projectedQ4 = Number(activeMetrics.projectedQ4 !== undefined ? activeMetrics.projectedQ4 : d.projectedQ4) || 0
   const reductionVelocity = activeMetrics.reductionVelocity !== undefined ? activeMetrics.reductionVelocity : d.reductionVelocity
-  const changePercent = activeMetrics.change !== undefined ? activeMetrics.change : (d.percentageChange || -4.2)
+  const changePercent = Number(activeMetrics.change !== undefined ? activeMetrics.change : (d.percentageChange ?? -4.2))
+  const maxCategoryVal = Math.max(...(d.categoryBreakdown || []).map(c => Number(c.value) || 0), 1)
 
   // Prepare chart data based on active tab
-  const chartData = (activeMetrics.trendSlice || d.trend).map(item => ({
+  const chartData = (activeMetrics.trendSlice || d.trend || []).map(item => ({
     name: item.month,
     actual: item.actual || null,
     projected: item.projected || null,
@@ -439,14 +447,14 @@ export default function Dashboard() {
               background: 'var(--accent-warning-dim)', color: 'var(--accent-warning)',
               fontFamily: 'var(--font-mono)', fontWeight: 700,
             }}>
-              48%
+              {totalEmissions > 0 ? Math.round((Number(highestCategory.value || 0) / totalEmissions) * 100) : 0}%
             </span>
           </div>
           <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '4px' }}>
             {highestCategory.scope} — {highestCategory.name}
           </div>
           <div className="stat-card-value" style={{ fontSize: '22px' }}>
-            {highestCategory.value.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+            {Number(highestCategory.value || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
             <span className="unit">tCO₂e</span>
           </div>
           <div className="stat-card-meta" style={{ marginTop: 'var(--space-sm)' }}>
@@ -653,16 +661,16 @@ export default function Dashboard() {
 
             {/* Category Breakdown Items */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-md)' }}>
-              {d.categoryBreakdown.map((cat, i) => (
+              {(d.categoryBreakdown || []).map((cat, i) => (
                 <div key={i}>
                   <div className="ghg-item">
                     <span className="ghg-item-name">{cat.name}</span>
-                    <span className="ghg-item-value">{cat.value.toLocaleString('en-US', { minimumFractionDigits: 1 })} tCO₂e</span>
+                    <span className="ghg-item-value">{Number(cat.value || 0).toLocaleString('en-US', { minimumFractionDigits: 1 })} tCO₂e</span>
                   </div>
                   <div className="ghg-item-bar">
                     <div style={{
                       height: '100%', borderRadius: 'var(--radius-full)',
-                      width: `${(cat.value / 5980) * 100}%`,
+                      width: `${Math.min(100, (Number(cat.value || 0) / maxCategoryVal) * 100)}%`,
                       background: cat.color,
                       transition: 'width 0.6s ease',
                     }}></div>
@@ -709,13 +717,13 @@ export default function Dashboard() {
                 </tr>
               </thead>
               <tbody>
-                {d.recentRecords.map((record, i) => (
-                  <tr key={i}>
+                {(d.recentRecords || []).map((record, i) => (
+                  <tr key={record.id || i}>
                     <td style={{ color: 'var(--text-primary)', fontWeight: 500 }}>{record.activity}</td>
                     <td>{record.category}</td>
-                    <td>{record.quantity.toLocaleString()}</td>
-                    <td style={{ color: 'var(--accent-primary)', fontWeight: 600 }}>{record.co2e.toFixed(2)}</td>
-                    <td>{record.location}</td>
+                    <td>{Number(record.quantity || 0).toLocaleString()}</td>
+                    <td style={{ color: 'var(--accent-primary)', fontWeight: 600 }}>{Number(record.co2e || 0).toFixed(2)}</td>
+                    <td>{record.location || '—'}</td>
                     <td>
                       <span className={`badge ${record.audit === 'Verified' ? 'badge-success' : 'badge-warning'}`}>
                         {record.audit === 'Verified' ? '✓' : '◎'} {record.audit}

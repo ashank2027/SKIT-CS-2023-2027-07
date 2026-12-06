@@ -1219,6 +1219,14 @@ textarea.form-input {
   border-left: 3px solid var(--accent-danger);
 }
 
+.toast.info {
+  border-left: 3px solid var(--accent-secondary);
+}
+
+.toast.warning {
+  border-left: 3px solid var(--accent-warning);
+}
+
 @keyframes slideIn {
   from { transform: translateX(100%); opacity: 0; }
   to { transform: translateX(0); opacity: 1; }
@@ -1499,15 +1507,87 @@ textarea.form-input {
   .grid-dashboard { grid-template-columns: 1fr; }
 }
 
+/* ---------- AI Copilot Responsive Layout ---------- */
+.ai-recs-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--space-md);
+}
+
+.ai-copilot-grid {
+  display: grid;
+  grid-template-columns: 290px 1fr;
+  gap: var(--space-md);
+  flex: 1;
+  min-height: 0;
+}
+
+@media (max-width: 1024px) {
+  .ai-recs-grid {
+    grid-template-columns: 1fr;
+  }
+  .ai-copilot-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---------- Mobile Navigation Controls ---------- */
+.mobile-menu-btn,
+.mobile-menu-close {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-size: 16px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.mobile-menu-close {
+  margin-left: auto;
+  font-size: 13px;
+}
+
+.sidebar-backdrop {
+  display: none;
+}
+
 @media (max-width: 768px) {
+  .mobile-menu-btn,
+  .mobile-menu-close {
+    display: inline-flex;
+  }
   .sidebar {
     transform: translateX(-100%);
+    transition: transform var(--transition-base);
+    z-index: 250;
+  }
+  .sidebar.open {
+    transform: translateX(0);
+    box-shadow: var(--shadow-lg);
+  }
+  .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(4px);
+    z-index: 240;
+  }
+  .topbar-status {
+    display: none;
   }
   .app-main {
     margin-left: 0;
   }
   .topbar {
     left: 0;
+    padding: 0 var(--space-md);
   }
   .grid-2, .grid-3, .grid-4 {
     grid-template-columns: 1fr;

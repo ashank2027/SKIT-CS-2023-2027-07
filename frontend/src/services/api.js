@@ -15,12 +15,19 @@ class ApiService {
     return localStorage.getItem('ecoinsight_token')
   }
 
+  handleUnauthorized() {
+    localStorage.removeItem('ecoinsight_token')
+    localStorage.removeItem('ecoinsight_user')
+    window.dispatchEvent(new CustomEvent('ecoinsight:unauthorized'))
+  }
+
   async request(endpoint, options = {}) {
     const url = `${this.baseUrl}${endpoint}`
     const token = this.getToken()
+    const isFormData = options.body instanceof FormData
 
     const headers = {
-      'Content-Type': 'application/json',
+      ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
       ...options.headers,
     }
 
@@ -34,14 +41,17 @@ class ApiService {
         headers,
       })
 
-      if (response.status === 401) {
-        localStorage.removeItem('ecoinsight_token')
-        localStorage.removeItem('ecoinsight_user')
-        window.location.href = '/login'
-        throw new Error('Unauthorized')
+      if (response.status === 401 && !endpoint.startsWith('/auth/')) {
+        this.handleUnauthorized()
+        throw new Error('Session expired. Please sign in again.')
       }
 
-      const data = await response.json()
+      if (response.status === 204) {
+        return { status: 'success' }
+      }
+
+      const text = await response.text()
+      const data = text ? JSON.parse(text) : {}
 
       if (!response.ok) {
         throw new Error(data.message || `Request failed with status ${response.status}`)
@@ -49,7 +59,7 @@ class ApiService {
 
       return data
     } catch (error) {
-      if (error.message === 'Failed to fetch') {
+      if (error.message === 'Failed to fetch' || error.name === 'TypeError') {
         console.warn('API unavailable — using mock data')
         return null
       }
@@ -117,8 +127,9 @@ class ApiService {
   }
 
   // Dashboard
-  async getDashboard() {
-    return this.request('/dashboard')
+  async getDashboard(params = {}) {
+    const query = new URLSearchParams(params).toString()
+    return this.request(`/dashboard${query ? `?${query}` : ''}`)
   }
 
   // Analytics
@@ -129,12 +140,10 @@ class ApiService {
 
   // CSV Import
   async importCSV(formData) {
-    const token = this.getToken()
-    return fetch(`${this.baseUrl}/emissions/import`, {
+    return this.request('/emissions/import', {
       method: 'POST',
-      headers: { 'Authorization': `Bearer ${token}` },
       body: formData,
-    }).then(res => res.json())
+    })
   }
 
   // AI

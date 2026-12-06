@@ -167,23 +167,35 @@ export default function Calculator() {
     setLoading(true)
 
     try {
-      const response = await api.calculate({
-        category_id: form.categoryId,
-        activity: form.activity,
-        quantity: Number(form.quantity),
-        unit: form.unit,
-      })
+      let response = null
+      try {
+        response = await api.calculate({
+          category_id: form.categoryId,
+          category: currentCategory?.name,
+          activity: form.activity,
+          quantity: Number(form.quantity),
+          unit: form.unit,
+        })
+      } catch (calcErr) {
+        // Fallback to local computation with fetched emission factors if /api/calculator isn't mounted yet
+        if (!calcErr.message?.includes('404') && !calcErr.message?.includes("Can't find")) {
+          throw calcErr
+        }
+      }
 
       let finalResult = null
       if (response && response.co2e !== undefined) {
         finalResult = response
       } else {
-        // Fallback using active factor or matched factor
-        let factorValue = selectedFactor?.factor
-        if (!factorValue) {
-          const matched = categoryFactors.find(f => f.unit.toLowerCase() === form.unit.toLowerCase())
-          factorValue = matched ? matched.factor : (currentCategory?.name === 'Electricity' ? 0.000385 : 0.0025)
+        // Compute using active preset factor or matched factor from /api/emission-factors
+        let matched = selectedFactor
+        if (!matched) {
+          matched = categoryFactors.find(
+            f => f.activity?.toLowerCase().includes(form.activity.toLowerCase()) && f.unit?.toLowerCase() === form.unit.toLowerCase()
+          ) || categoryFactors.find(f => f.unit?.toLowerCase() === form.unit.toLowerCase())
+            || categoryFactors[0]
         }
+        const factorValue = matched ? Number(matched.factor) : (currentCategory?.name === 'Electricity' ? 0.000385 : 0.0025)
 
         const calculatedCO2e = (Number(form.quantity) * factorValue).toFixed(4)
         finalResult = {
@@ -191,7 +203,7 @@ export default function Calculator() {
           emissionFactor: factorValue,
           category: currentCategory?.name || 'Emissions',
           unit: 'tCO₂e',
-          source: selectedFactor?.source || 'IPCC / GHG Protocol Standard',
+          source: matched?.source || 'IPCC / GHG Protocol Standard',
         }
       }
 
@@ -216,8 +228,9 @@ export default function Calculator() {
   const handleSave = async () => {
     if (!result) return
     try {
-      await api.createEmission({
+      const created = await api.createEmission({
         category_id: form.categoryId,
+        category: result.category || currentCategory?.name || 'Electricity',
         activity: form.activity,
         quantity: Number(form.quantity),
         unit: form.unit,
@@ -227,10 +240,13 @@ export default function Calculator() {
         location: form.location || 'Default Facility',
       })
       setSaved(true)
-      showToast('Emission record saved to database successfully!', 'success')
-    } catch {
-      setSaved(true)
-      showToast('Emission record saved locally (dev mode)', 'success')
+      if (created) {
+        showToast('Emission record saved to database successfully!', 'success')
+      } else {
+        showToast('Emission record saved locally (backend offline)', 'info')
+      }
+    } catch (err) {
+      showToast(err.message || 'Failed to save emission record', 'error')
     }
   }
 
