@@ -1,5 +1,5 @@
-import { useContext } from 'react'
-import { Outlet, NavLink, useLocation } from 'react-router-dom'
+import { useState, useEffect, useContext } from 'react'
+import { Outlet, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { AuthContext } from '../App'
 
 const navItems = [
@@ -15,22 +15,51 @@ const navItems = [
 export default function Layout() {
   const { user, logout } = useContext(AuthContext)
   const location = useLocation()
+  const navigate = useNavigate()
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
+
+  // Close mobile sidebar drawer whenever the route changes
+  useEffect(() => {
+    setMobileNavOpen(false)
+  }, [location.pathname])
 
   const getCurrentPageName = () => {
+    if (location.pathname === '/emissions/import') return 'CSV Bulk Import'
+    if (location.pathname === '/profile') return 'Settings & Org'
     const item = navItems.find(n => n.path === location.pathname)
     return item ? item.label : 'Dashboard'
   }
 
   return (
     <div className="app-layout">
+      {/* Mobile Sidebar Backdrop */}
+      {mobileNavOpen && (
+        <div
+          className="sidebar-backdrop"
+          onClick={() => setMobileNavOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
       {/* Sidebar */}
-      <aside className="sidebar">
+      <aside
+        className={`sidebar ${mobileNavOpen ? 'open' : ''}`}
+        aria-label="Primary Navigation"
+      >
         <div className="sidebar-logo">
           <div className="sidebar-logo-icon">🌿</div>
           <div className="sidebar-logo-text">
             <h3>EcoInsight OS</h3>
             <p>Enterprise Cloud ⚙</p>
           </div>
+          <button
+            type="button"
+            className="mobile-menu-close"
+            onClick={() => setMobileNavOpen(false)}
+            aria-label="Close navigation menu"
+          >
+            ✕
+          </button>
         </div>
 
         <div className="sidebar-section-label">Platform Telemetry</div>
@@ -42,7 +71,7 @@ export default function Layout() {
               to={item.path}
               className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`}
             >
-              <span className="sidebar-link-icon">{item.icon}</span>
+              <span className="sidebar-link-icon" aria-hidden="true">{item.icon}</span>
               <span>{item.label}</span>
             </NavLink>
           ))}
@@ -58,8 +87,12 @@ export default function Layout() {
             <span style={{ marginLeft: 'auto', color: 'var(--accent-primary)', fontWeight: 600 }}>12ms</span>
           </div>
 
-          <NavLink to="/profile" className="sidebar-link" style={{ marginTop: 4 }}>
-            <span className="sidebar-link-icon">⚙</span>
+          <NavLink
+            to="/profile"
+            className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`}
+            style={{ marginTop: 4 }}
+          >
+            <span className="sidebar-link-icon" aria-hidden="true">⚙</span>
             <span>Settings & Org</span>
           </NavLink>
 
@@ -74,10 +107,12 @@ export default function Layout() {
               </div>
             </div>
             <button
+              type="button"
               onClick={logout}
               className="btn btn-outline btn-sm"
               style={{ fontSize: '11px', padding: '4px 8px', borderColor: 'var(--border-secondary)' }}
               title="Sign out of EcoInsight"
+              aria-label="Sign out of EcoInsight"
             >
               Sign Out
             </button>
@@ -89,19 +124,32 @@ export default function Layout() {
       <div className="app-main">
         <header className="topbar">
           <div className="topbar-left">
+            <button
+              type="button"
+              className="mobile-menu-btn"
+              onClick={() => setMobileNavOpen(prev => !prev)}
+              aria-label="Toggle navigation menu"
+              aria-expanded={mobileNavOpen}
+            >
+              ☰
+            </button>
+
             <div className="topbar-breadcrumb">
-              <span>Organization</span>
+              <span>{user?.organization || 'Acme Corp'}</span>
               <span>/</span>
-              <span className="current">{user?.organization || 'Acme Corp'}</span>
+              <span className="current">{getCurrentPageName()}</span>
             </div>
 
             <div className="topbar-status">
               <NavLink
                 to="/dashboard"
-                className={({ isActive }) =>
-                  `topbar-status-item ${isActive ? '' : ''}`
-                }
-                style={{ textDecoration: 'none', color: 'inherit', fontWeight: location.pathname === '/dashboard' ? 700 : 400, borderColor: location.pathname === '/dashboard' ? 'var(--accent-primary)' : 'var(--border-primary)' }}
+                className="topbar-status-item"
+                style={{
+                  textDecoration: 'none',
+                  color: 'inherit',
+                  fontWeight: location.pathname === '/dashboard' ? 700 : 400,
+                  borderColor: location.pathname === '/dashboard' ? 'var(--accent-primary)' : 'var(--border-primary)',
+                }}
               >
                 <span className="topbar-status-dot"></span>
                 Dashboard
@@ -115,9 +163,14 @@ export default function Layout() {
 
           <div className="topbar-right">
             <div className="topbar-status-item">
-              📅 Q3 2026 (YTD)
+              📅 Q4 2026 (YTD)
             </div>
-            <button className="btn btn-secondary btn-sm">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => navigate('/calculator')}
+              title="Open Carbon Calculator"
+            >
               ⚡ Run Calculator
             </button>
             <NavLink to="/emissions" className="btn btn-primary btn-sm" style={{ textDecoration: 'none' }}>

@@ -1,6 +1,8 @@
-import { Routes, Route, Navigate } from 'react-router-dom'
-import { useState, createContext, lazy, Suspense } from 'react'
+import { Routes, Route, Navigate, useNavigate } from 'react-router-dom'
+import { useState, useEffect, useCallback, createContext, lazy, Suspense } from 'react'
 import Layout from './components/Layout'
+import ErrorBoundary from './components/ErrorBoundary'
+import { ToastProvider, useGlobalToast } from './context/ToastContext'
 
 // Eagerly loaded — needed on first paint (public routes)
 import Landing from './pages/Landing'
@@ -21,36 +23,53 @@ const Profile = lazy(() => import('./pages/Profile'))
 function PageLoader() {
   return (
     <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '60vh' }}>
-      <div className="loader"></div>
+      <div className="loader" aria-label="Loading page"></div>
     </div>
   )
 }
 
 export const AuthContext = createContext(null)
 
-function App() {
-  const [user, setUser] = useState(() => {
+function getStoredUser() {
+  try {
     const stored = localStorage.getItem('ecoinsight_user')
     return stored ? JSON.parse(stored) : null
-  })
+  } catch {
+    localStorage.removeItem('ecoinsight_user')
+    return null
+  }
+}
 
-  const [token, setToken] = useState(() => {
-    return localStorage.getItem('ecoinsight_token') || null
-  })
+function AppContent() {
+  const navigate = useNavigate()
+  const { showToast } = useGlobalToast()
 
-  const login = (userData, jwtToken) => {
+  const [user, setUser] = useState(getStoredUser)
+  const [token, setToken] = useState(() => localStorage.getItem('ecoinsight_token') || null)
+
+  const login = useCallback((userData, jwtToken) => {
     setUser(userData)
     setToken(jwtToken)
     localStorage.setItem('ecoinsight_user', JSON.stringify(userData))
     localStorage.setItem('ecoinsight_token', jwtToken)
-  }
+  }, [])
 
-  const logout = () => {
+  const logout = useCallback(() => {
     setUser(null)
     setToken(null)
     localStorage.removeItem('ecoinsight_user')
     localStorage.removeItem('ecoinsight_token')
-  }
+  }, [])
+
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      logout()
+      showToast('Session expired. Please sign in again.', 'warning')
+      navigate('/login', { replace: true })
+    }
+    window.addEventListener('ecoinsight:unauthorized', handleUnauthorized)
+    return () => window.removeEventListener('ecoinsight:unauthorized', handleUnauthorized)
+  }, [logout, navigate, showToast])
 
   const isAuthenticated = !!token
 
@@ -67,6 +86,7 @@ function App() {
           <Route element={<Layout />}>
             <Route path="/dashboard" element={isAuthenticated ? <Dashboard /> : <Navigate to="/login" />} />
             <Route path="/emissions" element={isAuthenticated ? <Emissions /> : <Navigate to="/login" />} />
+            <Route path="/emissions/import" element={isAuthenticated ? <Emissions initialOpenCSV /> : <Navigate to="/login" />} />
             <Route path="/calculator" element={isAuthenticated ? <Calculator /> : <Navigate to="/login" />} />
             <Route path="/analytics" element={isAuthenticated ? <Analytics /> : <Navigate to="/login" />} />
             <Route path="/ai" element={isAuthenticated ? <AiCopilot /> : <Navigate to="/login" />} />
@@ -80,6 +100,16 @@ function App() {
         </Routes>
       </Suspense>
     </AuthContext.Provider>
+  )
+}
+
+function App() {
+  return (
+    <ErrorBoundary>
+      <ToastProvider>
+        <AppContent />
+      </ToastProvider>
+    </ErrorBoundary>
   )
 }
 
