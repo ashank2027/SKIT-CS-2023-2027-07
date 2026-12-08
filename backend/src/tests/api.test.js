@@ -99,7 +99,8 @@ const JWT_SECRET = process.env.JWT_SECRET || 'ecoinsight_jwt_secret_dev_2026_ski
 
 async function runTests() {
   console.log('====================================================');
-  console.log('  ECOINSIGHT BACKEND SUITE: TASKS THROUGH 20 NOV    ');
+  console.log('  ECOINSIGHT BACKEND SUITE: TASKS THROUGH 18 DEC    ');
+  console.log('  (PHASE 21 NOV–18 DEC: PREDICTIVE FORECASTING)     ');
   console.log('====================================================\n');
 
   let passed = 0;
@@ -239,6 +240,79 @@ async function runTests() {
     assert.ok(fallbackReply.includes('500.00 kg CO₂e'));
   });
 
+  // Test 6: Forecasting — Input Validation, Horizon Clamping, & Predictive Algorithm (21 Nov–18 Dec Phase)
+  await test('Forecasting: Validation, regression calculation, and separation of actual vs predicted', async () => {
+    const forecastController = require('../controllers/forecastController');
+    const forecastService = require('../services/forecastService');
+
+    // 1. Validation: Invalid months query in GET /api/forecast
+    let capturedError = null;
+    await forecastController.getForecast(
+      { user: { id: 1 }, query: { months: 'invalid' } },
+      {},
+      (err) => { capturedError = err; }
+    );
+    assert.ok(capturedError, 'Should reject non-numeric months parameter');
+    assert.strictEqual(capturedError.statusCode, 400);
+
+    // 2. Validation: Out-of-range months (e.g. 50 > 24)
+    capturedError = null;
+    await forecastController.generateForecast(
+      { user: { id: 1 }, body: { months: 50 } },
+      {},
+      (err) => { capturedError = err; }
+    );
+    assert.ok(capturedError, 'Should reject months exceeding maximum horizon');
+    assert.strictEqual(capturedError.statusCode, 400);
+
+    // 3. Mathematical Engine: Future period generation
+    const nextPeriod = forecastService.getFuturePeriod('2026-11', 2);
+    assert.strictEqual(nextPeriod, '2027-01', 'Period should correctly increment across year boundary');
+
+    // 4. Mathematical Engine: Time-series calculation with actuals
+    const mockHistorical = [
+      { period: '2026-04', actual: 2200 },
+      { period: '2026-05', actual: 2100 },
+      { period: '2026-06', actual: 2050 },
+      { period: '2026-07', actual: 1980 },
+      { period: '2026-08', actual: 1920 },
+      { period: '2026-09', actual: 1850 },
+    ];
+
+    const result = forecastService.calculateForecast({
+      historical: mockHistorical,
+      months: 6,
+      modelVersion: 'v2.1 NP',
+    });
+
+    assert.strictEqual(result.historical.length, 6, 'Historical records must remain preserved');
+    assert.strictEqual(result.forecast.length, 6, 'Should generate requested number of future periods');
+    assert.strictEqual(result.forecast[0].period, '2026-10', 'First forecast period should follow last historical');
+    assert.strictEqual(result.forecast[5].period, '2027-03', 'Sixth forecast period should match 6-month horizon');
+
+    // Verify 95% Confidence Interval bounds (lower <= predicted <= upper)
+    for (const pt of result.forecast) {
+      assert.ok(typeof pt.predicted === 'number' && pt.predicted >= 0, 'Predicted CO2e must be non-negative');
+      assert.ok(pt.lower <= pt.predicted, 'Lower bound must be <= predicted');
+      assert.ok(pt.upper >= pt.predicted, 'Upper bound must be >= predicted');
+    }
+
+    // Verify Team Rule #9: Actual and forecasted data must remain clearly separated
+    assert.deepStrictEqual(result.historical, mockHistorical, 'Historical and forecasted data must be separate arrays');
+    assert.ok(result.summary.currentMonthly === 1850, 'Latest actual should match last historical point');
+    assert.ok(result.summary.projectedReductionPct > 0, 'Downward trend should reflect positive reduction percentage');
+
+    // 5. Cold start / Onboarding: Graceful handling of zero historical records
+    const coldStart = forecastService.calculateForecast({
+      historical: [],
+      months: 6,
+      modelVersion: 'v2.1 NP',
+    });
+    assert.strictEqual(coldStart.historical.length, 0);
+    assert.strictEqual(coldStart.forecast.length, 6);
+    assert.ok(coldStart.forecast[0].predicted > 0, 'Cold start should provide sensible baseline projection');
+  });
+
   // Check Database connection for live integration tests
   let dbConnected = false;
   try {
@@ -300,6 +374,30 @@ async function runTests() {
       );
       assert.ok(task && task.id);
       await db.query('DELETE FROM tasks WHERE id = $1', [task.id]);
+    });
+
+    // Live Test: Forecasts Table & Storage Lifecycle
+    await test('Live DB: Forecast table structure and persistence', async () => {
+      const forecastService = require('../services/forecastService');
+      await forecastService.ensureForecastTable();
+      const userRes = await db.query('SELECT id FROM users LIMIT 1');
+      if (userRes.rows.length === 0) return;
+      const uid = userRes.rows[0].id;
+
+      const mockPoints = [
+        { period: '2026-10', predicted: 2100, lower: 1900, upper: 2300 },
+        { period: '2026-11', predicted: 1950, lower: 1700, upper: 2200 },
+      ];
+
+      await forecastService.saveForecasts(uid, mockPoints, 'v2.1 NP');
+      const retrieved = await forecastService.getStoredForecasts(uid);
+      assert.ok(Array.isArray(retrieved));
+      assert.strictEqual(retrieved.length, 2);
+      assert.strictEqual(retrieved[0].period, '2026-10');
+      assert.strictEqual(retrieved[0].predicted, 2100);
+
+      // Clean up test forecast data
+      await db.query('DELETE FROM forecasts WHERE user_id = $1', [uid]);
     });
   }
 
