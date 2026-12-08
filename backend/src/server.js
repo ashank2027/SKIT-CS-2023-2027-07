@@ -42,6 +42,7 @@
  *      - /api/analytics        → analyticsRoutes  (multi-dimensional analytics)
  *      - /api/tasks            → taskRoutes       (async task queue management)
  *      - /api/ai               → aiRoutes         (AI Copilot & conversational sustainability)
+ *      - /api/forecast         → forecastRoutes   (predictive AI & emissions forecasting)
  *
  * 5. UNHANDLED ROUTE HANDLER
  *    A catch-all `app.all('*')` handler is registered after all routes. Any
@@ -78,6 +79,7 @@ const analyticsRoutes = require('./routes/analyticsRoutes');
 const calculatorRoutes = require('./routes/calculatorRoutes');
 const taskRoutes = require('./routes/taskRoutes');
 const aiRoutes = require('./routes/aiRoutes');
+const forecastRoutes = require('./routes/forecastRoutes');
 
 // Middleware
 const errorHandler = require('./middleware/errorMiddleware');
@@ -111,6 +113,7 @@ app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/analytics', analyticsRoutes);
 app.use('/api/tasks', taskRoutes);
 app.use('/api/ai', aiRoutes);
+app.use('/api/forecast', forecastRoutes);
 
 // Unhandled Route Handler
 app.all('*', (req, res, next) => {
