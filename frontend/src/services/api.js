@@ -163,12 +163,19 @@ class ApiService {
   }
 
   // Forecast
-  async getForecast() {
-    return this.request('/forecast')
+  async getForecast(params = {}) {
+    const cleanParams = Object.fromEntries(
+      Object.entries(params).filter(([, v]) => v !== '' && v !== null && v !== undefined)
+    )
+    const query = new URLSearchParams(cleanParams).toString()
+    return this.request(`/forecast${query ? `?${query}` : ''}`)
   }
 
-  async generateForecast() {
-    return this.request('/forecast/generate', { method: 'POST' })
+  async generateForecast(options = {}) {
+    return this.request('/forecast/generate', {
+      method: 'POST',
+      body: JSON.stringify(options),
+    })
   }
 
   // Reports

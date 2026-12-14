@@ -75,6 +75,8 @@ export const mockCategories = [
 ]
 
 export const mockForecastData = {
+  modelVersion: 'v2.1-NP',
+  generatedAt: '2026-11-25T10:00:00Z',
   historical: [
     { period: '2026-04', actual: 2200 },
     { period: '2026-05', actual: 2100 },
@@ -82,15 +84,31 @@ export const mockForecastData = {
     { period: '2026-07', actual: 1980 },
     { period: '2026-08', actual: 1920 },
     { period: '2026-09', actual: 2340 },
+    { period: '2026-10', actual: 2180 },
+    { period: '2026-11', actual: 2060 },
   ],
   forecast: [
-    { period: '2026-10', predicted: 2100, lower: 1900, upper: 2300 },
-    { period: '2026-11', predicted: 1950, lower: 1700, upper: 2200 },
-    { period: '2026-12', predicted: 1770, lower: 1500, upper: 2040 },
-    { period: '2027-01', predicted: 1650, lower: 1400, upper: 1900 },
-    { period: '2027-02', predicted: 1550, lower: 1300, upper: 1800 },
-    { period: '2027-03', predicted: 1480, lower: 1200, upper: 1760 },
+    { period: '2026-12', predicted: 1920, lower: 1740, upper: 2100 },
+    { period: '2027-01', predicted: 1790, lower: 1580, upper: 2000 },
+    { period: '2027-02', predicted: 1680, lower: 1450, upper: 1910 },
+    { period: '2027-03', predicted: 1590, lower: 1340, upper: 1840 },
+    { period: '2027-04', predicted: 1510, lower: 1250, upper: 1770 },
+    { period: '2027-05', predicted: 1440, lower: 1170, upper: 1710 },
+    { period: '2027-06', predicted: 1380, lower: 1100, upper: 1660 },
+    { period: '2027-07', predicted: 1320, lower: 1030, upper: 1610 },
+    { period: '2027-08', predicted: 1270, lower: 980, upper: 1560 },
+    { period: '2027-09', predicted: 1220, lower: 920, upper: 1520 },
+    { period: '2027-10', predicted: 1180, lower: 880, upper: 1480 },
+    { period: '2027-11', predicted: 1140, lower: 830, upper: 1450 },
   ],
+  categoryShares: {
+    Electricity: 0.48,
+    Transportation: 0.23,
+    Fuel: 0.13,
+    Waste: 0.07,
+    Water: 0.09,
+    'Natural Gas': 0.11,
+  },
 }
 
 export const mockReports = [

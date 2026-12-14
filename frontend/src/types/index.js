@@ -92,6 +92,7 @@
  * @property {string} period
  * @property {number} [actual]
  * @property {number} [predicted]
+ * @property {number} [predicted_co2e]
  * @property {number} [lower]
  * @property {number} [upper]
  */
@@ -100,6 +101,9 @@
  * @typedef {Object} ForecastData
  * @property {ForecastPoint[]} historical
  * @property {ForecastPoint[]} forecast
+ * @property {string} [modelVersion]
+ * @property {string} [generatedAt]
+ * @property {number|string} [taskId]
  */
 
 /**
