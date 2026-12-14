@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip,
-  ResponsiveContainer,
+  ResponsiveContainer, ReferenceLine,
 } from 'recharts'
 import api from '../services/api'
 import { useGlobalToast } from '../context/ToastContext'
@@ -77,6 +77,60 @@ function normalizeForecastResponse(raw, horizon, category) {
     historical,
     forecast,
   }
+}
+
+/**
+ * Custom Recharts tooltip clearly separating Historical Actuals from AI Forecast & CI range.
+ */
+function ForecastTooltip({ active, payload, label, boundaryPeriod }) {
+  if (!active || !payload || payload.length === 0) return null
+  const point = payload[0]?.payload || {}
+  const hasActual = point.actual !== null && point.actual !== undefined
+  const hasPredicted = point.predicted !== null && point.predicted !== undefined
+  const isBoundary = label === boundaryPeriod
+
+  return (
+    <div style={{
+      background: '#111820',
+      border: '1px solid rgba(255,255,255,0.1)',
+      borderRadius: 8,
+      padding: '10px 12px',
+      fontSize: 11,
+      fontFamily: 'var(--font-mono)',
+      minWidth: 190,
+    }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 10 }}>
+        <span style={{ color: '#e8edf3', fontWeight: 700 }}>{label}</span>
+        <span style={{
+          fontSize: 9,
+          padding: '2px 6px',
+          borderRadius: 4,
+          background: isBoundary ? 'rgba(255,171,0,0.15)' : hasActual ? 'rgba(0,229,160,0.15)' : 'rgba(0,188,212,0.15)',
+          color: isBoundary ? '#ffab00' : hasActual ? '#00e5a0' : '#00bcd4',
+          textTransform: 'uppercase',
+        }}>
+          {isBoundary ? 'Handoff' : hasActual ? 'Historical' : 'Forecast'}
+        </span>
+      </div>
+      {hasActual && (
+        <div style={{ color: '#00e5a0', marginBottom: 3 }}>
+          Actual: <strong>{Number(point.actual).toLocaleString()} tCO₂e</strong>
+        </div>
+      )}
+      {hasPredicted && !isBoundary && (
+        <>
+          <div style={{ color: '#00bcd4', marginBottom: 3 }}>
+            Predicted: <strong>{Number(point.predicted).toLocaleString()} tCO₂e</strong>
+          </div>
+          {point.lower != null && point.upper != null && (
+            <div style={{ color: '#8899aa', fontSize: 10 }}>
+              95% CI: {Number(point.lower).toLocaleString()} – {Number(point.upper).toLocaleString()} t
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  )
 }
 
 export default function Forecast() {
@@ -191,6 +245,20 @@ export default function Forecast() {
   const reductionPct = latestActual && lastForecast && latestActual.actual > 0
     ? (((latestActual.actual - lastForecast.predicted) / latestActual.actual) * 100).toFixed(1)
     : 0
+
+  const avgHistorical = d.historical.length > 0
+    ? Math.round(d.historical.reduce((sum, h) => sum + Number(h.actual || 0), 0) / d.historical.length)
+    : 0
+  const cumulativeProjected = d.forecast.reduce((sum, f) => sum + Number(f.predicted || 0), 0)
+  const avgForecast = d.forecast.length > 0 ? Math.round(cumulativeProjected / d.forecast.length) : 0
+  const monthlyVelocity = latestActual && lastForecast && d.forecast.length > 0
+    ? Math.round((Number(lastForecast.predicted) - Number(latestActual.actual)) / d.forecast.length)
+    : 0
+  const trendStatus = monthlyVelocity < -15
+    ? { label: '↓ Decarbonizing', badge: 'badge-success' }
+    : monthlyVelocity > 15
+      ? { label: '↑ Rising Trend', badge: 'badge-warning' }
+      : { label: '→ Stabilizing', badge: 'badge-info' }
 
   return (
     <div className="fade-in">
@@ -330,9 +398,66 @@ export default function Forecast() {
           </div>
         </div>
         <div className="card-body">
+          {/* Actual vs Forecast Trend Summary Strip */}
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 16,
+            padding: '12px 16px',
+            marginBottom: 'var(--space-md)',
+            background: 'var(--bg-tertiary)',
+            borderRadius: 'var(--radius-sm)',
+            border: '1px solid var(--border-primary)',
+          }}>
+            <div style={{ display: 'flex', gap: 'var(--space-xl)', flexWrap: 'wrap' }}>
+              <div>
+                <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: '1.2px', color: 'var(--text-tertiary)', textTransform: 'uppercase' }}>
+                  Historical Avg
+                </div>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: 15, fontWeight: 700, color: '#00e5a0' }}>
+                  {avgHistorical.toLocaleString()} t/mo
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: '1.2px', color: 'var(--text-tertiary)', textTransform: 'uppercase' }}>
+                  Forecast Avg
+                </div>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: 15, fontWeight: 700, color: '#00bcd4' }}>
+                  {avgForecast.toLocaleString()} t/mo
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: '1.2px', color: 'var(--text-tertiary)', textTransform: 'uppercase' }}>
+                  Projected Velocity
+                </div>
+                <div style={{
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: 15,
+                  fontWeight: 700,
+                  color: monthlyVelocity <= 0 ? 'var(--accent-primary)' : 'var(--accent-warning)',
+                }}>
+                  {monthlyVelocity > 0 ? `+${monthlyVelocity}` : monthlyVelocity} t/mo
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: '1.2px', color: 'var(--text-tertiary)', textTransform: 'uppercase' }}>
+                  Cumulative ({horizon}M)
+                </div>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: 15, fontWeight: 700, color: 'var(--text-primary)' }}>
+                  {cumulativeProjected.toLocaleString()} tCO₂e
+                </div>
+              </div>
+            </div>
+            <span className={`badge ${trendStatus.badge}`} style={{ fontSize: 11 }}>
+              {trendStatus.label}
+            </span>
+          </div>
+
           <div style={{ height: 400 }}>
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={uniqueChart} margin={{ top: 10, right: 30, left: 0, bottom: 5 }}>
+              <AreaChart data={uniqueChart} margin={{ top: 18, right: 30, left: 0, bottom: 5 }}>
                 <defs>
                   <linearGradient id="forecastActualGrad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stopColor="#00e5a0" stopOpacity={0.25} />
@@ -355,12 +480,21 @@ export default function Forecast() {
                   axisLine={false}
                   tickLine={false}
                 />
-                <Tooltip
-                  contentStyle={{
-                    background: '#111820', border: '1px solid rgba(255,255,255,0.08)',
-                    borderRadius: 8, fontSize: 11, fontFamily: 'var(--font-mono)',
-                  }}
-                />
+                <Tooltip content={<ForecastTooltip boundaryPeriod={lastHist?.period} />} />
+                {lastHist?.period && (
+                  <ReferenceLine
+                    x={lastHist.period}
+                    stroke="#ffab00"
+                    strokeDasharray="4 4"
+                    label={{
+                      value: 'FORECAST START',
+                      fill: '#ffab00',
+                      fontSize: 9,
+                      fontFamily: 'var(--font-mono)',
+                      position: 'top',
+                    }}
+                  />
+                )}
                 {/* Confidence band */}
                 <Area type="monotone" dataKey="upper" stroke="none" fill="rgba(0,188,212,0.08)" connectNulls={false} />
                 <Area type="monotone" dataKey="lower" stroke="none" fill="var(--bg-card)" connectNulls={false} />
