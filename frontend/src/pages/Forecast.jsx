@@ -1,38 +1,203 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, ReferenceLine,
 } from 'recharts'
 import api from '../services/api'
-import { mockForecastData } from '../data/mockData'
+import { useGlobalToast } from '../context/ToastContext'
+import { mockForecastData, mockCategories } from '../data/mockData'
+
+const HORIZON_OPTIONS = [
+  { value: 3, label: '3 Months' },
+  { value: 6, label: '6 Months' },
+  { value: 12, label: '12 Months' },
+]
+
+/**
+ * Normalize backend forecast payloads (supports { historical, forecast },
+ * { data: ... }, or raw PostgreSQL `forecasts` table rows) into safe numbers.
+ */
+function normalizeForecastResponse(raw, horizon, category) {
+  const payload = raw?.data || raw
+  if (!payload) {
+    const share = category ? (mockForecastData.categoryShares?.[category] ?? 0.25) : 1
+    return {
+      isLive: false,
+      modelVersion: mockForecastData.modelVersion || 'v2.1-NP',
+      historical: mockForecastData.historical.map(h => ({
+        period: h.period,
+        actual: Math.round(Number(h.actual) * share),
+      })),
+      forecast: mockForecastData.forecast.slice(0, horizon).map(f => ({
+        period: f.period,
+        predicted: Math.round(Number(f.predicted) * share),
+        lower: Math.round(Number(f.lower) * share),
+        upper: Math.round(Number(f.upper) * share),
+      })),
+    }
+  }
+
+  // Handle raw array of DB `forecasts` rows if returned directly
+  if (Array.isArray(payload)) {
+    const forecastRows = payload.slice(0, horizon).map(row => {
+      const pred = Number(row.predicted ?? row.predicted_co2e ?? 0)
+      return {
+        period: row.period,
+        predicted: pred,
+        lower: Number(row.lower ?? Math.round(pred * 0.88)),
+        upper: Number(row.upper ?? Math.round(pred * 1.12)),
+      }
+    })
+    return {
+      isLive: true,
+      modelVersion: payload[0]?.model_version || 'v2.1-NP',
+      historical: mockForecastData.historical,
+      forecast: forecastRows,
+    }
+  }
+
+  const historical = (payload.historical || []).map(h => ({
+    period: h.period,
+    actual: Number(h.actual ?? h.value ?? 0),
+  }))
+
+  const forecast = (payload.forecast || []).slice(0, horizon).map(f => {
+    const pred = Number(f.predicted ?? f.predicted_co2e ?? 0)
+    return {
+      period: f.period,
+      predicted: pred,
+      lower: Number(f.lower ?? Math.round(pred * 0.88)),
+      upper: Number(f.upper ?? Math.round(pred * 1.12)),
+    }
+  })
+
+  return {
+    isLive: true,
+    modelVersion: payload.modelVersion || payload.model_version || 'v2.1-NP',
+    historical,
+    forecast,
+  }
+}
+
+/**
+ * Custom Recharts tooltip clearly separating Historical Actuals from AI Forecast & CI range.
+ */
+function ForecastTooltip({ active, payload, label, boundaryPeriod }) {
+  if (!active || !payload || payload.length === 0) return null
+  const point = payload[0]?.payload || {}
+  const hasActual = point.actual !== null && point.actual !== undefined
+  const hasPredicted = point.predicted !== null && point.predicted !== undefined
+  const isBoundary = label === boundaryPeriod
+
+  return (
+    <div style={{
+      background: '#111820',
+      border: '1px solid rgba(255,255,255,0.1)',
+      borderRadius: 8,
+      padding: '10px 12px',
+      fontSize: 11,
+      fontFamily: 'var(--font-mono)',
+      minWidth: 190,
+    }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 10 }}>
+        <span style={{ color: '#e8edf3', fontWeight: 700 }}>{label}</span>
+        <span style={{
+          fontSize: 9,
+          padding: '2px 6px',
+          borderRadius: 4,
+          background: isBoundary ? 'rgba(255,171,0,0.15)' : hasActual ? 'rgba(0,229,160,0.15)' : 'rgba(0,188,212,0.15)',
+          color: isBoundary ? '#ffab00' : hasActual ? '#00e5a0' : '#00bcd4',
+          textTransform: 'uppercase',
+        }}>
+          {isBoundary ? 'Handoff' : hasActual ? 'Historical' : 'Forecast'}
+        </span>
+      </div>
+      {hasActual && (
+        <div style={{ color: '#00e5a0', marginBottom: 3 }}>
+          Actual: <strong>{Number(point.actual).toLocaleString()} tCO₂e</strong>
+        </div>
+      )}
+      {hasPredicted && !isBoundary && (
+        <>
+          <div style={{ color: '#00bcd4', marginBottom: 3 }}>
+            Predicted: <strong>{Number(point.predicted).toLocaleString()} tCO₂e</strong>
+          </div>
+          {point.lower != null && point.upper != null && (
+            <div style={{ color: '#8899aa', fontSize: 10 }}>
+              95% CI: {Number(point.lower).toLocaleString()} – {Number(point.upper).toLocaleString()} t
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
 
 export default function Forecast() {
+  const { showToast } = useGlobalToast()
   const [data, setData] = useState(null)
+  const [categories, setCategories] = useState(mockCategories)
+  const [horizon, setHorizon] = useState(6)
+  const [selectedCategory, setSelectedCategory] = useState('')
   const [loading, setLoading] = useState(true)
   const [generating, setGenerating] = useState(false)
 
   useEffect(() => {
-    loadForecast()
+    api.getCategories()
+      .then(res => {
+        const list = res?.data || res
+        if (Array.isArray(list) && list.length > 0) {
+          setCategories(list)
+        }
+      })
+      .catch(() => {
+        // Keep mockCategories fallback
+      })
   }, [])
 
-  const loadForecast = async () => {
+  const loadForecast = useCallback(async (targetHorizon = horizon, targetCategory = selectedCategory) => {
     try {
-      const response = await api.getForecast()
-      setData(response || mockForecastData)
+      const response = await api.getForecast({
+        horizon: targetHorizon,
+        category: targetCategory,
+      })
+      setData(normalizeForecastResponse(response, targetHorizon, targetCategory))
     } catch {
-      setData(mockForecastData)
+      setData(normalizeForecastResponse(null, targetHorizon, targetCategory))
     } finally {
       setLoading(false)
     }
+  }, [horizon, selectedCategory])
+
+  useEffect(() => {
+    loadForecast(horizon, selectedCategory)
+  }, [horizon, selectedCategory, loadForecast])
+
+  const handleHorizonChange = (nextHorizon) => {
+    setHorizon(nextHorizon)
+    showToast(`Forecast horizon set to ${nextHorizon} months`, 'info')
+  }
+
+  const handleCategoryChange = (e) => {
+    const nextCat = e.target.value
+    setSelectedCategory(nextCat)
+    showToast(nextCat ? `Filtered forecast: ${nextCat}` : 'Showing all categories', 'info')
+  }
+
+  const handleResetFilters = () => {
+    setHorizon(6)
+    setSelectedCategory('')
+    showToast('Forecast filters reset', 'info')
   }
 
   const handleGenerate = async () => {
     setGenerating(true)
     try {
-      await api.generateForecast()
-      await loadForecast()
-    } catch {
-      // Already using mock data
+      await api.generateForecast({ horizon, category: selectedCategory || undefined })
+      await loadForecast(horizon, selectedCategory)
+      showToast('Forecast regenerated successfully', 'success')
+    } catch (err) {
+      showToast(err.message || 'Using baseline forecast model', 'info')
     } finally {
       setGenerating(false)
     }
@@ -42,9 +207,10 @@ export default function Forecast() {
     return <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '60vh' }}><div className="loader"></div></div>
   }
 
-  const d = data || mockForecastData
+  const d = data || normalizeForecastResponse(null, horizon, selectedCategory)
 
   // Combine historical and forecast into one chart dataset
+  const lastHist = d.historical[d.historical.length - 1]
   const chartData = [
     ...d.historical.map(h => ({
       period: h.period,
@@ -53,14 +219,13 @@ export default function Forecast() {
       upper: null,
       lower: null,
     })),
-    // Bridge point
-    {
-      period: d.historical[d.historical.length - 1]?.period,
-      actual: d.historical[d.historical.length - 1]?.actual,
-      predicted: d.historical[d.historical.length - 1]?.actual,
-      upper: d.historical[d.historical.length - 1]?.actual,
-      lower: d.historical[d.historical.length - 1]?.actual,
-    },
+    ...(lastHist ? [{
+      period: lastHist.period,
+      actual: lastHist.actual,
+      predicted: lastHist.actual,
+      upper: lastHist.actual,
+      lower: lastHist.actual,
+    }] : []),
     ...d.forecast.map(f => ({
       period: f.period,
       actual: null,
@@ -77,20 +242,41 @@ export default function Forecast() {
 
   const latestActual = d.historical[d.historical.length - 1]
   const lastForecast = d.forecast[d.forecast.length - 1]
-  const reductionPct = latestActual ? ((latestActual.actual - lastForecast.predicted) / latestActual.actual * 100).toFixed(1) : 0
+  const reductionPct = latestActual && lastForecast && latestActual.actual > 0
+    ? (((latestActual.actual - lastForecast.predicted) / latestActual.actual) * 100).toFixed(1)
+    : 0
+
+  const avgHistorical = d.historical.length > 0
+    ? Math.round(d.historical.reduce((sum, h) => sum + Number(h.actual || 0), 0) / d.historical.length)
+    : 0
+  const cumulativeProjected = d.forecast.reduce((sum, f) => sum + Number(f.predicted || 0), 0)
+  const avgForecast = d.forecast.length > 0 ? Math.round(cumulativeProjected / d.forecast.length) : 0
+  const monthlyVelocity = latestActual && lastForecast && d.forecast.length > 0
+    ? Math.round((Number(lastForecast.predicted) - Number(latestActual.actual)) / d.forecast.length)
+    : 0
+  const trendStatus = monthlyVelocity < -15
+    ? { label: '↓ Decarbonizing', badge: 'badge-success' }
+    : monthlyVelocity > 15
+      ? { label: '↑ Rising Trend', badge: 'badge-warning' }
+      : { label: '→ Stabilizing', badge: 'badge-info' }
 
   return (
     <div className="fade-in">
       <div className="page-header">
         <div className="page-header-top">
           <div>
-            <h1 className="page-title">Predictive AI & Forecast</h1>
+            <h1 className="page-title" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              Predictive AI & Forecast
+              <span className={`badge ${d.isLive ? 'badge-success' : 'badge-info'}`} style={{ fontSize: 10 }}>
+                {d.isLive ? 'LIVE API' : 'BASELINE MODEL'}
+              </span>
+            </h1>
             <p className="page-description">
-              90-day AI-driven emission trajectory projection with neural predictive variance analysis. Historical actuals vs predicted future values.
+              AI-driven emission trajectory projection across {horizon}-month forward horizon. Historical actuals vs predicted future values.
             </p>
           </div>
           <div className="page-header-actions">
-            <button className="btn btn-primary" onClick={handleGenerate} disabled={generating}>
+            <button type="button" className="btn btn-primary" onClick={handleGenerate} disabled={generating}>
               {generating ? (
                 <><span className="loader" style={{ width: 14, height: 14, borderWidth: 2 }}></span> Generating...</>
               ) : (
@@ -101,21 +287,71 @@ export default function Forecast() {
         </div>
       </div>
 
+      {/* Forecast Period & Category Filters */}
+      <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
+        <div className="card-body" style={{ padding: 'var(--space-md) var(--space-lg)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: 'var(--text-tertiary)' }}>
+              Forecast Horizon
+            </span>
+            <div className="page-header-tabs" style={{ margin: 0 }}>
+              {HORIZON_OPTIONS.map(opt => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={`page-header-tab ${horizon === opt.value ? 'active' : ''}`}
+                  onClick={() => handleHorizonChange(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <label htmlFor="forecast-category-filter" style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-tertiary)' }}>
+              Category:
+            </label>
+            <select
+              id="forecast-category-filter"
+              className="form-select"
+              value={selectedCategory}
+              onChange={handleCategoryChange}
+              style={{ width: 180 }}
+            >
+              <option value="">All Categories</option>
+              {categories.map(cat => (
+                <option key={cat.id} value={cat.name}>{cat.name}</option>
+              ))}
+            </select>
+            {(horizon !== 6 || selectedCategory) && (
+              <button type="button" className="btn btn-secondary btn-sm" onClick={handleResetFilters}>
+                ↺ Reset
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
       {/* Stats */}
       <div className="grid-4" style={{ marginBottom: 'var(--space-lg)' }}>
         <div className="stat-card">
           <div className="stat-card-label">Current Monthly</div>
           <div className="stat-card-value" style={{ fontSize: '22px' }}>
-            {latestActual?.actual.toLocaleString()}<span className="unit">t</span>
+            {(latestActual?.actual ?? 0).toLocaleString()}<span className="unit">t</span>
           </div>
-          <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Latest actual data point</div>
+          <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+            Latest actual ({latestActual?.period || '—'})
+          </div>
         </div>
         <div className="stat-card">
-          <div className="stat-card-label">6-Month Forecast</div>
+          <div className="stat-card-label">{horizon}-Month Forecast</div>
           <div className="stat-card-value" style={{ fontSize: '22px', color: 'var(--accent-primary)' }}>
-            {lastForecast?.predicted.toLocaleString()}<span className="unit">t</span>
+            {(lastForecast?.predicted ?? 0).toLocaleString()}<span className="unit">t</span>
           </div>
-          <div style={{ fontSize: '11px', color: 'var(--accent-primary)' }}>↓ {reductionPct}% projected reduction</div>
+          <div style={{ fontSize: '11px', color: Number(reductionPct) >= 0 ? 'var(--accent-primary)' : 'var(--accent-warning)' }}>
+            {Number(reductionPct) >= 0 ? `↓ ${reductionPct}% projected reduction` : `↑ ${Math.abs(Number(reductionPct))}% projected rise`}
+          </div>
         </div>
         <div className="stat-card">
           <div className="stat-card-label">Confidence Interval</div>
@@ -127,9 +363,11 @@ export default function Forecast() {
         <div className="stat-card">
           <div className="stat-card-label">Model Version</div>
           <div className="stat-card-value" style={{ fontSize: '22px' }}>
-            v2.1<span className="unit">NP</span>
+            {d.modelVersion}
           </div>
-          <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Neural Predictive model</div>
+          <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+            {selectedCategory ? `Scope: ${selectedCategory}` : 'All enterprise categories'}
+          </div>
         </div>
       </div>
 
@@ -137,8 +375,12 @@ export default function Forecast() {
       <div className="card" style={{ marginBottom: 'var(--space-md)' }}>
         <div className="card-header">
           <div>
-            <div className="card-title">Emission Forecast — Actual vs Predicted</div>
-            <div className="card-subtitle">Historical data with 6-month forward projection and 95% confidence intervals</div>
+            <div className="card-title">
+              Emission Forecast — Actual vs Predicted {selectedCategory ? `(${selectedCategory})` : ''}
+            </div>
+            <div className="card-subtitle">
+              Historical data with {horizon}-month forward projection and 95% confidence intervals
+            </div>
           </div>
           <div className="chart-legend">
             <div className="chart-legend-item">
@@ -156,9 +398,66 @@ export default function Forecast() {
           </div>
         </div>
         <div className="card-body">
+          {/* Actual vs Forecast Trend Summary Strip */}
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 16,
+            padding: '12px 16px',
+            marginBottom: 'var(--space-md)',
+            background: 'var(--bg-tertiary)',
+            borderRadius: 'var(--radius-sm)',
+            border: '1px solid var(--border-primary)',
+          }}>
+            <div style={{ display: 'flex', gap: 'var(--space-xl)', flexWrap: 'wrap' }}>
+              <div>
+                <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: '1.2px', color: 'var(--text-tertiary)', textTransform: 'uppercase' }}>
+                  Historical Avg
+                </div>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: 15, fontWeight: 700, color: '#00e5a0' }}>
+                  {avgHistorical.toLocaleString()} t/mo
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: '1.2px', color: 'var(--text-tertiary)', textTransform: 'uppercase' }}>
+                  Forecast Avg
+                </div>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: 15, fontWeight: 700, color: '#00bcd4' }}>
+                  {avgForecast.toLocaleString()} t/mo
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: '1.2px', color: 'var(--text-tertiary)', textTransform: 'uppercase' }}>
+                  Projected Velocity
+                </div>
+                <div style={{
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: 15,
+                  fontWeight: 700,
+                  color: monthlyVelocity <= 0 ? 'var(--accent-primary)' : 'var(--accent-warning)',
+                }}>
+                  {monthlyVelocity > 0 ? `+${monthlyVelocity}` : monthlyVelocity} t/mo
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: '1.2px', color: 'var(--text-tertiary)', textTransform: 'uppercase' }}>
+                  Cumulative ({horizon}M)
+                </div>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: 15, fontWeight: 700, color: 'var(--text-primary)' }}>
+                  {cumulativeProjected.toLocaleString()} tCO₂e
+                </div>
+              </div>
+            </div>
+            <span className={`badge ${trendStatus.badge}`} style={{ fontSize: 11 }}>
+              {trendStatus.label}
+            </span>
+          </div>
+
           <div style={{ height: 400 }}>
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={uniqueChart} margin={{ top: 10, right: 30, left: 0, bottom: 5 }}>
+              <AreaChart data={uniqueChart} margin={{ top: 18, right: 30, left: 0, bottom: 5 }}>
                 <defs>
                   <linearGradient id="forecastActualGrad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stopColor="#00e5a0" stopOpacity={0.25} />
@@ -181,12 +480,21 @@ export default function Forecast() {
                   axisLine={false}
                   tickLine={false}
                 />
-                <Tooltip
-                  contentStyle={{
-                    background: '#111820', border: '1px solid rgba(255,255,255,0.08)',
-                    borderRadius: 8, fontSize: 11, fontFamily: 'var(--font-mono)',
-                  }}
-                />
+                <Tooltip content={<ForecastTooltip boundaryPeriod={lastHist?.period} />} />
+                {lastHist?.period && (
+                  <ReferenceLine
+                    x={lastHist.period}
+                    stroke="#ffab00"
+                    strokeDasharray="4 4"
+                    label={{
+                      value: 'FORECAST START',
+                      fill: '#ffab00',
+                      fontSize: 9,
+                      fontFamily: 'var(--font-mono)',
+                      position: 'top',
+                    }}
+                  />
+                )}
                 {/* Confidence band */}
                 <Area type="monotone" dataKey="upper" stroke="none" fill="rgba(0,188,212,0.08)" connectNulls={false} />
                 <Area type="monotone" dataKey="lower" stroke="none" fill="var(--bg-card)" connectNulls={false} />
@@ -212,7 +520,7 @@ export default function Forecast() {
       <div className="card">
         <div className="card-header">
           <div className="card-title">Forecast Data Points</div>
-          <span className="badge badge-info">6-month projection</span>
+          <span className="badge badge-info">{horizon}-month projection</span>
         </div>
         <div className="card-body" style={{ padding: 0 }}>
           <table className="data-table">
