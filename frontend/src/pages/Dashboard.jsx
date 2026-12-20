@@ -124,10 +124,12 @@ export default function Dashboard() {
 
   const loadDashboard = async (range = activeTab) => {
     try {
-      const [response, tasksResponse] = await Promise.all([
+      const [dashResult, tasksResult] = await Promise.allSettled([
         api.getDashboard({ range }),
         api.getTasks(),
       ])
+
+      const response = dashResult.status === 'fulfilled' ? dashResult.value : null
       if (response) {
         setData(response)
         setIsLiveData(true)
@@ -135,6 +137,8 @@ export default function Dashboard() {
         setData(mockDashboardData)
         setIsLiveData(false)
       }
+
+      const tasksResponse = tasksResult.status === 'fulfilled' ? tasksResult.value : null
       const taskList = tasksResponse?.data || tasksResponse || []
       if (Array.isArray(taskList) && taskList.length > 0) {
         setWorkers(taskList.map((t, i) => ({

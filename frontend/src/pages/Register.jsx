@@ -44,7 +44,7 @@ export default function Register() {
 
     setLoading(true)
     try {
-      const { confirmPassword, ...registerData } = form
+      const { confirmPassword: _confirmPassword, ...registerData } = form
       const response = await api.register(registerData)
       if (response && response.token) {
         login(response.user, response.token)

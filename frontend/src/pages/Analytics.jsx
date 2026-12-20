@@ -408,7 +408,7 @@ export default function Analytics() {
           <div className="card-body">
             <div style={{ height: 320 }}>
               <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={d.emissionsByTime} margin={{ top: 10, right: 20, left: 0, bottom: 5 }}>
+                <AreaChart data={d.emissionsByTime || []} margin={{ top: 10, right: 20, left: 0, bottom: 5 }}>
                   <defs>
                     <linearGradient id="areaGradCurrent" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="0%" stopColor="#00e5a0" stopOpacity={0.35} />
@@ -479,7 +479,7 @@ export default function Analytics() {
                   <ResponsiveContainer width="100%" height="100%">
                     <PieChart>
                       <Pie
-                        data={d.emissionsByCategory}
+                        data={d.emissionsByCategory || []}
                         cx="50%"
                         cy="50%"
                         innerRadius={60}
@@ -489,7 +489,7 @@ export default function Analytics() {
                         nameKey="name"
                         label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
                       >
-                        {d.emissionsByCategory.map((entry, i) => (
+                        {(d.emissionsByCategory || []).map((entry, i) => (
                           <Cell key={i} fill={COLORS[i % COLORS.length]} />
                         ))}
                       </Pie>
@@ -510,7 +510,7 @@ export default function Analytics() {
               <div className="card-body">
                 <div style={{ height: 280 }}>
                   <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={d.emissionsByLocation} margin={{ top: 5, right: 20, left: 0, bottom: 5 }}>
+                    <BarChart data={d.emissionsByLocation || []} margin={{ top: 5, right: 20, left: 0, bottom: 5 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.04)" />
                       <XAxis dataKey="name" tick={{ fill: '#8899aa', fontSize: 10 }} axisLine={{ stroke: 'rgba(255,255,255,0.06)' }} tickLine={false} />
                       <YAxis tick={{ fill: '#8899aa', fontSize: 10 }} axisLine={false} tickLine={false} />
@@ -654,7 +654,9 @@ export default function Analytics() {
                       <td style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{ind.name}</td>
                       <td style={{ fontFamily: 'var(--font-mono)' }}>{Number(ind.value).toLocaleString()} t</td>
                       <td>
-                        <span className="badge badge-info">{ind.percentage || Math.round((ind.value / totalEmissions) * 100)}%</span>
+                        <span className="badge badge-info">
+                          {ind.percentage ?? (totalEmissions > 0 ? Math.round((Number(ind.value) / totalEmissions) * 100) : 0)}%
+                        </span>
                       </td>
                       <td style={{ color: 'var(--accent-secondary)' }}>Within top quartile</td>
                       <td><span className="badge badge-success">✓ On Track (-15% by 2030)</span></td>
@@ -769,7 +771,7 @@ export default function Analytics() {
                 </thead>
                 <tbody>
                   {sortedCategoryData.map((c, i) => {
-                    const share = Math.round((c.value / totalEmissions) * 100)
+                    const share = totalEmissions > 0 ? Math.round((Number(c.value) / totalEmissions) * 100) : 0
                     return (
                       <tr key={i}>
                         <td style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{c.name}</td>
@@ -813,7 +815,7 @@ export default function Analytics() {
                 </thead>
                 <tbody>
                   {sortedLocationData.map((loc, i) => {
-                    const share = Math.round((loc.value / totalEmissions) * 100)
+                    const share = totalEmissions > 0 ? Math.round((Number(loc.value) / totalEmissions) * 100) : 0
                     return (
                       <tr key={i}>
                         <td style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{loc.name}</td>

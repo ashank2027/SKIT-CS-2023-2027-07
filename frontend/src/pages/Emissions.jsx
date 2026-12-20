@@ -1,7 +1,18 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import api from '../services/api'
-import { mockEmissions, mockCategories } from '../data/mockData'
-import { getCategoryScope } from '../utils/constants'
+import { mockEmissions, mockCategories, mockEmissionFactors } from '../data/mockData'
+import { getCategoryScope, CATEGORY_UNITS, DEFAULT_UNITS } from '../utils/constants'
+
+function resolveFallbackFactor(category, unit) {
+  const matched =
+    mockEmissionFactors.find(
+      f =>
+        f.category.toLowerCase() === (category || '').toLowerCase() &&
+        f.unit.toLowerCase() === (unit || '').toLowerCase()
+    ) ||
+    mockEmissionFactors.find(f => f.category.toLowerCase() === (category || '').toLowerCase())
+  return matched ? Number(matched.factor) : 0.000385
+}
 
 // ── CSV Parsing & Validation Helpers ───────────────────────────────────────
 const REQUIRED_COLUMNS = ['date', 'category', 'activity', 'quantity', 'unit']
@@ -157,23 +168,26 @@ export default function Emissions({ initialOpenCSV = false }) {
     try {
       if (editingRecord) {
         const result = await api.updateEmission(editingRecord.id, form)
+        const fallbackFactor = Number(editingRecord.emission_factor) || resolveFallbackFactor(form.category, form.unit)
         const updatedRecord = result?.id
           ? result
           : {
               ...editingRecord,
               ...form,
               quantity: Number(form.quantity),
-              co2e: Number((Number(form.quantity) * (Number(editingRecord.emission_factor) || 0.000385)).toFixed(2)),
+              co2e: Number((Number(form.quantity) * fallbackFactor).toFixed(2)),
             }
         setEmissions(emissions.map(em => (em.id === editingRecord.id ? updatedRecord : em)))
         showToast('Emission record updated successfully', 'success')
       } else {
         const result = await api.createEmission(form)
+        const fallbackFactor = resolveFallbackFactor(form.category, form.unit)
         const newRecord = result || {
           id: Date.now(),
           ...form,
           quantity: Number(form.quantity),
-          co2e: (Number(form.quantity) * 0.000385).toFixed(2),
+          emission_factor: fallbackFactor,
+          co2e: Number((Number(form.quantity) * fallbackFactor).toFixed(2)),
           created_at: new Date().toISOString(),
         }
         setEmissions([newRecord, ...emissions])
@@ -940,12 +954,9 @@ export default function Emissions({ initialOpenCSV = false }) {
                     <label className="form-label">Unit *</label>
                     <select name="unit" className="form-select" value={form.unit} onChange={handleChange} required>
                       <option value="">Select unit</option>
-                      <option value="kWh">kWh</option>
-                      <option value="liters">Liters</option>
-                      <option value="kg">kg</option>
-                      <option value="therms">Therms</option>
-                      <option value="km">km</option>
-                      <option value="m³">m³</option>
+                      {(CATEGORY_UNITS[form.category] || DEFAULT_UNITS).map(unit => (
+                        <option key={unit} value={unit}>{unit}</option>
+                      ))}
                     </select>
                   </div>
                 </div>

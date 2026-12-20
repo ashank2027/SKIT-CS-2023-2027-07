@@ -528,27 +528,21 @@ export default function Forecast() {
     return <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '60vh' }}><div className="loader"></div></div>
   }
 
-  // Combine historical and forecast into one chart dataset
+  // Combine historical and forecast into one chart dataset without duplicate handoff ticks
   const lastHist = d.historical[d.historical.length - 1]
-  const chartData = [
-    ...d.historical.map(h => ({
-      period: h.period,
-      actual: h.actual,
-      predicted: null,
-      baseline: null,
-      netZero: null,
-      upper: null,
-      lower: null,
-    })),
-    ...(lastHist ? [{
-      period: lastHist.period,
-      actual: lastHist.actual,
-      predicted: lastHist.actual,
-      baseline: lastHist.actual,
-      netZero: lastHist.actual,
-      upper: lastHist.actual,
-      lower: lastHist.actual,
-    }] : []),
+  const uniqueChart = [
+    ...d.historical.map((h, idx) => {
+      const isBridge = idx === d.historical.length - 1 && activeForecast.length > 0
+      return {
+        period: h.period,
+        actual: h.actual,
+        predicted: isBridge ? h.actual : null,
+        baseline: isBridge ? h.actual : null,
+        netZero: isBridge ? h.actual : null,
+        upper: isBridge ? h.actual : null,
+        lower: isBridge ? h.actual : null,
+      }
+    }),
     ...activeForecast.map((f, idx) => ({
       period: f.period,
       actual: null,
@@ -559,11 +553,6 @@ export default function Forecast() {
       lower: f.lower,
     })),
   ]
-
-  // Remove duplicate bridge point
-  const uniqueChart = chartData.filter((item, index, self) =>
-    index === self.findIndex(t => t.period === item.period && t.predicted === item.predicted)
-  )
 
   const lastForecast = activeForecast[activeForecast.length - 1]
   const reductionPct = latestActual && lastForecast && latestActual.actual > 0

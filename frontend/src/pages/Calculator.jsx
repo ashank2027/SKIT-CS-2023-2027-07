@@ -100,9 +100,13 @@ export default function Calculator() {
 
   // Get active category object
   const currentCategory = categories.find(c => String(c.id) === String(form.categoryId))
-  // Filter factors for current category
+  // Filter factors for current category (supports both mock `category` and DB `category_name`)
   const categoryFactors = currentCategory
-    ? factors.filter(f => f.category_id === currentCategory.id || f.category?.toLowerCase() === currentCategory.name?.toLowerCase())
+    ? factors.filter(
+        f =>
+          String(f.category_id) === String(currentCategory.id) ||
+          (f.category || f.category_name || '').toLowerCase() === (currentCategory.name || '').toLowerCase()
+      )
     : []
 
   // Dynamic available units based on category
