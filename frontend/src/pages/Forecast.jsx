@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, ReferenceLine,
@@ -215,6 +216,7 @@ function ForecastTooltip({ active, payload, label, boundaryPeriod, showCompariso
 
 export default function Forecast() {
   const { showToast } = useGlobalToast()
+  const navigate = useNavigate()
   const [data, setData] = useState(null)
   const [categories, setCategories] = useState(mockCategories)
   const [horizon, setHorizon] = useState(6)
@@ -474,6 +476,53 @@ export default function Forecast() {
       return sortAsc ? Number(aVal) - Number(bVal) : Number(bVal) - Number(aVal)
     })
   }, [activeForecast, latestActualValue, sortField, sortAsc])
+
+  const forecastNarrative = useMemo(() => {
+    const endPoint = activeForecast[activeForecast.length - 1]
+    const netZeroEnd = netZeroForecast[netZeroForecast.length - 1]
+    const endPred = Number(endPoint?.predicted || 0)
+    const pctChange = latestActualValue > 0
+      ? (((endPred - latestActualValue) / latestActualValue) * 100).toFixed(1)
+      : '0.0'
+    const totalProjected = activeForecast.reduce((sum, f) => sum + Number(f.predicted || 0), 0)
+    const endSpread = endPoint ? Math.round((Number(endPoint.upper) - Number(endPoint.lower)) / 2) : 0
+    const velocity = latestActualValue && endPoint && activeForecast.length > 0
+      ? Math.round((endPred - latestActualValue) / activeForecast.length)
+      : 0
+    const remainingToNetZero = Math.max(0, endPred - Number(netZeroEnd?.predicted || 0))
+    const scenarioName = SCENARIO_PRESETS[scenarioId]?.label || 'Custom Scenario'
+    const catLabel = selectedCategory || 'All Enterprise Categories'
+
+    const directionPhrase = Number(pctChange) <= 0
+      ? `a ${Math.abs(Number(pctChange))}% reduction`
+      : `a ${pctChange}% increase`
+
+    const headline = endPoint
+      ? `${catLabel} projected to reach ${endPred.toLocaleString()} tCO₂e by ${endPoint.period} (${directionPhrase} vs ${latestActual?.period || 'latest actual'}).`
+      : `Select a horizon or generate a forecast to view projected trajectory.`
+
+    const bullets = [
+      `Trajectory & Uncertainty: Averaging ${velocity > 0 ? `+${velocity}` : velocity} t/mo across ${horizon} months (${totalProjected.toLocaleString()} tCO₂e cumulative), with a 95% confidence spread of ±${endSpread.toLocaleString()} t at horizon end.`,
+      scenarioResult.totalAvoided > 0
+        ? `Scenario Impact (${scenarioName}): Active abatement levers avoid ${scenarioResult.totalAvoided.toLocaleString()} tCO₂e compared to BAU (${remainingToNetZero.toLocaleString()} t/mo gap remaining to Aggressive Net-Zero).`
+        : `Abatement Opportunity: Modeling Aggressive Net-Zero (85% PPA, 80% Fleet EV, 25% Efficiency) can unlock up to ${netZeroResult.totalAvoided.toLocaleString()} tCO₂e in cumulative avoidance over ${horizon} months.`,
+      `Recommended Focus: Prioritize ${selectedCategory === 'Transportation' ? 'fleet electrification & HVO100 routing' : selectedCategory ? `${selectedCategory} efficiency & green sourcing` : 'Scope 2 renewable PPA procurement alongside HVAC & fleet electrification'} to stay inside the Net-Zero corridor.`,
+    ]
+
+    const copilotPrompt = `Analyze our ${horizon}-month carbon forecast for ${catLabel} under "${scenarioName}": latest actual is ${latestActualValue.toLocaleString()} tCO₂e, projected end-of-horizon is ${endPred.toLocaleString()} tCO₂e (${pctChange}%), with ${scenarioResult.totalAvoided.toLocaleString()} tCO₂e scenario savings. What concrete reduction actions should we prioritize?`
+
+    return { headline, bullets, copilotPrompt }
+  }, [
+    activeForecast,
+    netZeroForecast,
+    latestActualValue,
+    latestActual,
+    horizon,
+    selectedCategory,
+    scenarioId,
+    scenarioResult.totalAvoided,
+    netZeroResult.totalAvoided,
+  ])
 
   if (loading) {
     return <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '60vh' }}><div className="loader"></div></div>
@@ -1060,6 +1109,52 @@ export default function Forecast() {
                 />
               </AreaChart>
             </ResponsiveContainer>
+          </div>
+        </div>
+      </div>
+
+      {/* AI Forecast Narrative & Copilot Handoff */}
+      <div className="card" style={{ marginBottom: 'var(--space-md)', borderColor: 'var(--border-hover)' }}>
+        <div
+          className="card-header"
+          style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <div className="card-title">🤖 AI Forecast Narrative & Executive Brief</div>
+            <span className="badge badge-success" style={{ fontSize: 10 }}>SCENARIO GROUNDED</span>
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                const summaryText = `${forecastNarrative.headline}\n\n${forecastNarrative.bullets.map(b => `• ${b}`).join('\n')}`
+                navigator.clipboard.writeText(summaryText)
+                showToast('Forecast narrative copied to clipboard!', 'success')
+              }}
+            >
+              📋 Copy Brief
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => navigate('/ai', { state: { initialPrompt: forecastNarrative.copilotPrompt } })}
+            >
+              🤖 Discuss in AI Copilot ➔
+            </button>
+          </div>
+        </div>
+        <div className="card-body">
+          <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 10 }}>
+            {forecastNarrative.headline}
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {forecastNarrative.bullets.map((bullet, idx) => (
+              <div key={idx} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                <span style={{ color: 'var(--accent-primary)', fontWeight: 700 }}>•</span>
+                <span>{bullet}</span>
+              </div>
+            ))}
           </div>
         </div>
       </div>

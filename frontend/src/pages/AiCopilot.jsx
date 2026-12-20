@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useLocation } from 'react-router-dom'
 import api from '../services/api'
 import useAuth from '../hooks/useAuth'
 import { useGlobalToast } from '../context/ToastContext'
@@ -294,6 +294,7 @@ export default function AiCopilot() {
   const { user } = useAuth()
   const { showToast } = useGlobalToast()
   const navigate = useNavigate()
+  const location = useLocation()
 
   const [emissionContext, setEmissionContext] = useState(mockDashboardData)
   const [showRecommendations, setShowRecommendations] = useState(true)
@@ -322,6 +323,7 @@ export default function AiCopilot() {
   const [copiedId, setCopiedId] = useState(null)
   const messagesEndRef = useRef(null)
   const inputRef = useRef(null)
+  const consumedPromptRef = useRef(false)
 
   const recommendations = useMemo(() => buildRecommendations(emissionContext), [emissionContext])
 
@@ -347,6 +349,16 @@ export default function AiCopilot() {
     loadBackendConversations()
     loadLiveEmissionContext()
   }, [])
+
+  // Handle deep-linked prompts sent from Forecast or other pages
+  useEffect(() => {
+    const incomingPrompt = location.state?.initialPrompt
+    if (incomingPrompt && !consumedPromptRef.current) {
+      consumedPromptRef.current = true
+      navigate(location.pathname, { replace: true, state: null })
+      handleSendMessage(incomingPrompt)
+    }
+  }, [location.state, location.pathname, navigate])
 
   useEffect(() => {
     scrollToBottom()
@@ -533,6 +545,10 @@ export default function AiCopilot() {
     const s2 = d.ghgAllocation?.scope2 ?? 48
     const s3 = d.ghgAllocation?.scope3 ?? 32
     const targetDrop = (Number(top.value || 0) * 0.15).toFixed(1)
+
+    if (q.includes('forecast') || q.includes('projection') || q.includes('trajectory') || q.includes('scenario') || q.includes('what-if')) {
+      return `### 🔮 Forecast Trajectory & Scenario Action Plan\n\n• **Current Baseline Exposure:** **${total} tCO₂e** tracked, led by **${top.name} (${top.scope || 'Scope 2'})** at **${topVal} tCO₂e**.\n• **Priority Abatement Sequence:**\n  1. **Lock in Renewable Power (PPA / Green Tariff):** Immediate Scope 2 reduction lever — shifting 40–85% of grid electricity delivers the steepest drop in your forward trajectory.\n  2. **Fleet & Thermal Electrification:** Replace high-emission diesel routes with EVs or HVO100 biofuels alongside smart HVAC setbacks.\n  3. **Verify Monthly Variance:** Compare actual ledger entries against the 95% confidence band each month in **Predictive AI & Forecast** to catch demand spikes early.`
+    }
 
     if (q.includes('highest') || q.includes('peak') || q.includes('q3') || q.includes('largest')) {
       return `Based on your emissions ledger for **${user?.organization || 'your organization'}**:\n\n• **Highest Category:** ${top.name} (**${top.scope || 'Scope 2'}**) totaling **${topVal} tCO₂e** (${topPct}% of organizational total of ${total} tCO₂e).\n• **Primary Source:** ${top.facility || 'Primary Facility'}.\n• **Top Breakdown Items:** ${(d.categoryBreakdown || []).slice(0, 3).map(c => `${c.name} (${Number(c.value).toLocaleString()} tCO₂e)`).join(', ')}.\n\n*Recommendation:* Transitioning ${top.facility || 'your primary facility'} to a renewable Power Purchase Agreement (PPA) will deliver the fastest reduction in your overall footprint.`
