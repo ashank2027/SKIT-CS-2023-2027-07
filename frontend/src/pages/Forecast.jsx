@@ -144,12 +144,15 @@ function normalizeForecastResponse(raw, horizon, category) {
 /**
  * Custom Recharts tooltip clearly separating Historical Actuals from AI Forecast & CI range.
  */
-function ForecastTooltip({ active, payload, label, boundaryPeriod }) {
+function ForecastTooltip({ active, payload, label, boundaryPeriod, showComparison }) {
   if (!active || !payload || payload.length === 0) return null
   const point = payload[0]?.payload || {}
   const hasActual = point.actual !== null && point.actual !== undefined
   const hasPredicted = point.predicted !== null && point.predicted !== undefined
   const isBoundary = label === boundaryPeriod
+  const monthlySaved = point.baseline != null && point.predicted != null
+    ? Math.max(0, Number(point.baseline) - Number(point.predicted))
+    : 0
 
   return (
     <div style={{
@@ -159,7 +162,7 @@ function ForecastTooltip({ active, payload, label, boundaryPeriod }) {
       padding: '10px 12px',
       fontSize: 11,
       fontFamily: 'var(--font-mono)',
-      minWidth: 190,
+      minWidth: 210,
     }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 10 }}>
         <span style={{ color: '#e8edf3', fontWeight: 700 }}>{label}</span>
@@ -184,6 +187,21 @@ function ForecastTooltip({ active, payload, label, boundaryPeriod }) {
           <div style={{ color: '#00bcd4', marginBottom: 3 }}>
             Predicted: <strong>{Number(point.predicted).toLocaleString()} tCO₂e</strong>
           </div>
+          {showComparison && point.baseline != null && point.baseline !== point.predicted && (
+            <div style={{ color: '#8899aa', marginBottom: 3 }}>
+              Baseline (BAU): {Number(point.baseline).toLocaleString()} tCO₂e
+            </div>
+          )}
+          {showComparison && point.netZero != null && (
+            <div style={{ color: '#a78bfa', marginBottom: 3 }}>
+              Net-Zero Target: {Number(point.netZero).toLocaleString()} tCO₂e
+            </div>
+          )}
+          {monthlySaved > 0 && (
+            <div style={{ color: '#00e5a0', fontSize: 10, marginBottom: 3 }}>
+              Scenario Savings: -{monthlySaved.toLocaleString()} tCO₂e
+            </div>
+          )}
           {point.lower != null && point.upper != null && (
             <div style={{ color: '#8899aa', fontSize: 10 }}>
               95% CI: {Number(point.lower).toLocaleString()} – {Number(point.upper).toLocaleString()} t
@@ -210,6 +228,7 @@ export default function Forecast() {
   const [scenarioId, setScenarioId] = useState('baseline')
   const [scenarioControls, setScenarioControls] = useState(SCENARIO_PRESETS.baseline)
   const [showScenarioPanel, setShowScenarioPanel] = useState(true)
+  const [compareScenarios, setCompareScenarios] = useState(true)
   const pollTimerRef = useRef(null)
 
   useEffect(() => {
@@ -429,7 +448,12 @@ export default function Forecast() {
     () => applyScenarioToForecast(d.forecast || [], scenarioControls, selectedCategory),
     [d.forecast, scenarioControls, selectedCategory]
   )
+  const netZeroResult = useMemo(
+    () => applyScenarioToForecast(d.forecast || [], SCENARIO_PRESETS.netZero, selectedCategory),
+    [d.forecast, selectedCategory]
+  )
   const activeForecast = scenarioResult.adjustedForecast
+  const netZeroForecast = netZeroResult.adjustedForecast
   const latestActual = d.historical[d.historical.length - 1]
   const latestActualValue = Number(latestActual?.actual || 0)
 
@@ -462,6 +486,8 @@ export default function Forecast() {
       period: h.period,
       actual: h.actual,
       predicted: null,
+      baseline: null,
+      netZero: null,
       upper: null,
       lower: null,
     })),
@@ -469,13 +495,17 @@ export default function Forecast() {
       period: lastHist.period,
       actual: lastHist.actual,
       predicted: lastHist.actual,
+      baseline: lastHist.actual,
+      netZero: lastHist.actual,
       upper: lastHist.actual,
       lower: lastHist.actual,
     }] : []),
-    ...activeForecast.map(f => ({
+    ...activeForecast.map((f, idx) => ({
       period: f.period,
       actual: null,
       predicted: f.predicted,
+      baseline: f.baselinePredicted ?? d.forecast[idx]?.predicted ?? f.predicted,
+      netZero: netZeroForecast[idx]?.predicted ?? f.predicted,
       upper: f.upper,
       lower: f.lower,
     })),
@@ -853,7 +883,7 @@ export default function Forecast() {
 
       {/* Forecast Chart */}
       <div className="card" style={{ marginBottom: 'var(--space-md)' }}>
-        <div className="card-header">
+        <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
           <div>
             <div className="card-title">
               Emission Forecast — Actual vs Predicted {selectedCategory ? `(${selectedCategory})` : ''}
@@ -862,19 +892,41 @@ export default function Forecast() {
               Historical data with {horizon}-month forward projection and 95% confidence intervals
             </div>
           </div>
-          <div className="chart-legend">
-            <div className="chart-legend-item">
-              <div className="chart-legend-dot" style={{ background: '#00e5a0' }}></div>
-              Actual
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+            <div className="chart-legend">
+              <div className="chart-legend-item">
+                <div className="chart-legend-dot" style={{ background: '#00e5a0' }}></div>
+                Actual
+              </div>
+              <div className="chart-legend-item">
+                <div className="chart-legend-dot" style={{ background: '#00bcd4' }}></div>
+                {scenarioId === 'baseline' ? 'Predicted' : 'Active Scenario'}
+              </div>
+              {compareScenarios && scenarioId !== 'baseline' && (
+                <div className="chart-legend-item">
+                  <div className="chart-legend-dot" style={{ background: '#8899aa' }}></div>
+                  Baseline (BAU)
+                </div>
+              )}
+              {compareScenarios && scenarioId !== 'netZero' && (
+                <div className="chart-legend-item">
+                  <div className="chart-legend-dot" style={{ background: '#7c4dff' }}></div>
+                  Net-Zero Target
+                </div>
+              )}
+              <div className="chart-legend-item">
+                <div className="chart-legend-dot" style={{ background: 'rgba(0,188,212,0.2)', width: 16, borderRadius: 2, height: 8 }}></div>
+                95% CI Band
+              </div>
             </div>
-            <div className="chart-legend-item">
-              <div className="chart-legend-dot" style={{ background: '#00bcd4' }}></div>
-              Predicted
-            </div>
-            <div className="chart-legend-item">
-              <div className="chart-legend-dot" style={{ background: 'rgba(0,188,212,0.2)', width: 16, borderRadius: 2, height: 8 }}></div>
-              95% CI Band
-            </div>
+            <button
+              type="button"
+              className={`btn btn-sm ${compareScenarios ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => setCompareScenarios(prev => !prev)}
+              style={{ fontSize: 11 }}
+            >
+              {compareScenarios ? '✓ Compare Scenarios ON' : 'Compare Scenarios OFF'}
+            </button>
           </div>
         </div>
         <div className="card-body">
@@ -960,7 +1012,7 @@ export default function Forecast() {
                   axisLine={false}
                   tickLine={false}
                 />
-                <Tooltip content={<ForecastTooltip boundaryPeriod={lastHist?.period} />} />
+                <Tooltip content={<ForecastTooltip boundaryPeriod={lastHist?.period} showComparison={compareScenarios} />} />
                 {lastHist?.period && (
                   <ReferenceLine
                     x={lastHist.period}
@@ -978,17 +1030,33 @@ export default function Forecast() {
                 {/* Confidence band */}
                 <Area type="monotone" dataKey="upper" stroke="none" fill="rgba(0,188,212,0.08)" connectNulls={false} />
                 <Area type="monotone" dataKey="lower" stroke="none" fill="var(--bg-card)" connectNulls={false} />
+                {/* Baseline comparison overlay when a custom/preset reduction scenario is active */}
+                {compareScenarios && scenarioId !== 'baseline' && (
+                  <Area
+                    type="monotone" dataKey="baseline" stroke="#8899aa" fill="none"
+                    strokeWidth={1.75} strokeDasharray="3 3" dot={false}
+                    name="Baseline (BAU)" connectNulls={false}
+                  />
+                )}
+                {/* Net-Zero target trajectory overlay */}
+                {compareScenarios && scenarioId !== 'netZero' && (
+                  <Area
+                    type="monotone" dataKey="netZero" stroke="#7c4dff" fill="none"
+                    strokeWidth={1.75} strokeDasharray="5 3" dot={false}
+                    name="Net-Zero Target" connectNulls={false}
+                  />
+                )}
                 {/* Actual */}
                 <Area
                   type="monotone" dataKey="actual" stroke="#00e5a0" fill="url(#forecastActualGrad)"
                   strokeWidth={2.5} dot={{ fill: '#00e5a0', r: 4, strokeWidth: 0 }} name="Actual"
                   connectNulls={false}
                 />
-                {/* Predicted */}
+                {/* Predicted / Active Scenario */}
                 <Area
                   type="monotone" dataKey="predicted" stroke="#00bcd4" fill="url(#forecastPredGrad)"
                   strokeWidth={2.5} strokeDasharray="6 3" dot={{ fill: '#00bcd4', r: 4, strokeWidth: 0 }}
-                  name="Predicted" connectNulls={false}
+                  name={scenarioId === 'baseline' ? 'Predicted' : 'Active Scenario'} connectNulls={false}
                 />
               </AreaChart>
             </ResponsiveContainer>
