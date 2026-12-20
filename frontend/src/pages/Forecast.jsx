@@ -20,6 +20,61 @@ const TASK_STATUS_META = {
   FAILED: { badge: 'badge-danger', icon: '✕', label: 'FAILED' },
 }
 
+const SCENARIO_PRESETS = {
+  baseline: { label: 'Baseline (BAU)', renewablePpaPct: 0, fleetEvPct: 0, efficiencyPct: 0 },
+  moderate: { label: 'Moderate Transition', renewablePpaPct: 40, fleetEvPct: 35, efficiencyPct: 12 },
+  netZero: { label: 'Aggressive Net-Zero', renewablePpaPct: 85, fleetEvPct: 80, efficiencyPct: 25 },
+}
+
+/**
+ * Apply interactive What-If decarbonization levers (PPA, Fleet EV, Efficiency)
+ * with realistic gradual ramp-in across the forecast horizon.
+ */
+function applyScenarioToForecast(forecastPoints, controls, category) {
+  const { renewablePpaPct = 0, fleetEvPct = 0, efficiencyPct = 0 } = controls || {}
+  if (renewablePpaPct === 0 && fleetEvPct === 0 && efficiencyPct === 0) {
+    return { adjustedForecast: forecastPoints, totalAvoided: 0, maxAbatementPct: 0 }
+  }
+
+  let baseAbatement = 0
+  if (category === 'Electricity') {
+    baseAbatement = (renewablePpaPct * 0.7 + efficiencyPct * 0.3) / 100
+  } else if (category === 'Transportation') {
+    baseAbatement = (fleetEvPct * 0.75 + efficiencyPct * 0.25) / 100
+  } else if (category) {
+    baseAbatement = (efficiencyPct * 0.8 + renewablePpaPct * 0.2) / 100
+  } else {
+    // Enterprise weighted across Scope 2 (48%), Fleet (23%), Efficiency across all ops (29%)
+    baseAbatement = (renewablePpaPct * 0.48 + fleetEvPct * 0.23 + efficiencyPct * 0.55) / 100
+  }
+
+  const cappedAbatement = Math.min(0.75, Math.max(0, baseAbatement))
+  const count = forecastPoints.length || 1
+  let totalAvoided = 0
+
+  const adjustedForecast = forecastPoints.map((pt, idx) => {
+    const ramp = 0.45 + 0.55 * ((idx + 1) / count)
+    const factor = 1 - cappedAbatement * ramp
+    const nextPred = Math.max(0, Math.round(Number(pt.predicted) * factor))
+    const nextLower = Math.max(0, Math.round(Number(pt.lower) * factor))
+    const nextUpper = Math.max(0, Math.round(Number(pt.upper) * factor))
+    totalAvoided += Math.max(0, Number(pt.predicted) - nextPred)
+    return {
+      ...pt,
+      baselinePredicted: Number(pt.predicted),
+      predicted: nextPred,
+      lower: nextLower,
+      upper: nextUpper,
+    }
+  })
+
+  return {
+    adjustedForecast,
+    totalAvoided,
+    maxAbatementPct: Math.round(cappedAbatement * 100),
+  }
+}
+
 /**
  * Normalize backend forecast payloads (supports { historical, forecast },
  * { data: ... }, or raw PostgreSQL `forecasts` table rows) into safe numbers.
@@ -152,6 +207,9 @@ export default function Forecast() {
   const [schedulerJob, setSchedulerJob] = useState(null)
   const [sortField, setSortField] = useState('period')
   const [sortAsc, setSortAsc] = useState(true)
+  const [scenarioId, setScenarioId] = useState('baseline')
+  const [scenarioControls, setScenarioControls] = useState(SCENARIO_PRESETS.baseline)
+  const [showScenarioPanel, setShowScenarioPanel] = useState(true)
   const pollTimerRef = useRef(null)
 
   useEffect(() => {
@@ -213,6 +271,23 @@ export default function Forecast() {
     setHorizon(6)
     setSelectedCategory('')
     showToast('Forecast filters reset', 'info')
+  }
+
+  const handleScenarioPreset = (presetKey) => {
+    const preset = SCENARIO_PRESETS[presetKey]
+    if (!preset) return
+    setScenarioId(presetKey)
+    setScenarioControls({
+      renewablePpaPct: preset.renewablePpaPct,
+      fleetEvPct: preset.fleetEvPct,
+      efficiencyPct: preset.efficiencyPct,
+    })
+    showToast(`Scenario applied: ${preset.label}`, 'info')
+  }
+
+  const handleScenarioSlider = (field, value) => {
+    setScenarioId('custom')
+    setScenarioControls(prev => ({ ...prev, [field]: Number(value) }))
   }
 
   const pollForecastTask = useCallback((taskId) => {
@@ -282,7 +357,11 @@ export default function Forecast() {
       let offlineOrUnmounted = false
 
       try {
-        response = await api.generateForecast({ horizon, category: selectedCategory || undefined })
+        response = await api.generateForecast({
+          horizon,
+          category: selectedCategory || undefined,
+          scenario: scenarioId !== 'baseline' ? { id: scenarioId, ...scenarioControls } : undefined,
+        })
         if (!response) offlineOrUnmounted = true
       } catch (genErr) {
         if (genErr.message?.includes('404') || genErr.message?.includes("Can't find")) {
@@ -344,11 +423,37 @@ export default function Forecast() {
     }
   }
 
+  const d = data || normalizeForecastResponse(null, horizon, selectedCategory)
+
+  const scenarioResult = useMemo(
+    () => applyScenarioToForecast(d.forecast || [], scenarioControls, selectedCategory),
+    [d.forecast, scenarioControls, selectedCategory]
+  )
+  const activeForecast = scenarioResult.adjustedForecast
+  const latestActual = d.historical[d.historical.length - 1]
+  const latestActualValue = Number(latestActual?.actual || 0)
+
+  const sortedForecastRows = useMemo(() => {
+    const enriched = (activeForecast || []).map(f => {
+      const deltaPct = latestActualValue > 0
+        ? ((Number(f.predicted) - latestActualValue) / latestActualValue) * 100
+        : 0
+      return { ...f, deltaPct }
+    })
+
+    return enriched.sort((a, b) => {
+      const aVal = sortField === 'delta' ? a.deltaPct : a[sortField]
+      const bVal = sortField === 'delta' ? b.deltaPct : b[sortField]
+      if (typeof aVal === 'string') {
+        return sortAsc ? aVal.localeCompare(bVal) : bVal.localeCompare(aVal)
+      }
+      return sortAsc ? Number(aVal) - Number(bVal) : Number(bVal) - Number(aVal)
+    })
+  }, [activeForecast, latestActualValue, sortField, sortAsc])
+
   if (loading) {
     return <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '60vh' }}><div className="loader"></div></div>
   }
-
-  const d = data || normalizeForecastResponse(null, horizon, selectedCategory)
 
   // Combine historical and forecast into one chart dataset
   const lastHist = d.historical[d.historical.length - 1]
@@ -367,7 +472,7 @@ export default function Forecast() {
       upper: lastHist.actual,
       lower: lastHist.actual,
     }] : []),
-    ...d.forecast.map(f => ({
+    ...activeForecast.map(f => ({
       period: f.period,
       actual: null,
       predicted: f.predicted,
@@ -381,8 +486,7 @@ export default function Forecast() {
     index === self.findIndex(t => t.period === item.period && t.predicted === item.predicted)
   )
 
-  const latestActual = d.historical[d.historical.length - 1]
-  const lastForecast = d.forecast[d.forecast.length - 1]
+  const lastForecast = activeForecast[activeForecast.length - 1]
   const reductionPct = latestActual && lastForecast && latestActual.actual > 0
     ? (((latestActual.actual - lastForecast.predicted) / latestActual.actual) * 100).toFixed(1)
     : 0
@@ -390,10 +494,10 @@ export default function Forecast() {
   const avgHistorical = d.historical.length > 0
     ? Math.round(d.historical.reduce((sum, h) => sum + Number(h.actual || 0), 0) / d.historical.length)
     : 0
-  const cumulativeProjected = d.forecast.reduce((sum, f) => sum + Number(f.predicted || 0), 0)
-  const avgForecast = d.forecast.length > 0 ? Math.round(cumulativeProjected / d.forecast.length) : 0
-  const monthlyVelocity = latestActual && lastForecast && d.forecast.length > 0
-    ? Math.round((Number(lastForecast.predicted) - Number(latestActual.actual)) / d.forecast.length)
+  const cumulativeProjected = activeForecast.reduce((sum, f) => sum + Number(f.predicted || 0), 0)
+  const avgForecast = activeForecast.length > 0 ? Math.round(cumulativeProjected / activeForecast.length) : 0
+  const monthlyVelocity = latestActual && lastForecast && activeForecast.length > 0
+    ? Math.round((Number(lastForecast.predicted) - Number(latestActual.actual)) / activeForecast.length)
     : 0
   const trendStatus = monthlyVelocity < -15
     ? { label: '↓ Decarbonizing', badge: 'badge-success' }
@@ -410,34 +514,15 @@ export default function Forecast() {
     }
   }
 
-  const latestActualValue = Number(latestActual?.actual || 0)
-
-  const sortedForecastRows = useMemo(() => {
-    const enriched = (d.forecast || []).map(f => {
-      const deltaPct = latestActualValue > 0
-        ? ((Number(f.predicted) - latestActualValue) / latestActualValue) * 100
-        : 0
-      return { ...f, deltaPct }
-    })
-
-    return enriched.sort((a, b) => {
-      const aVal = sortField === 'delta' ? a.deltaPct : a[sortField]
-      const bVal = sortField === 'delta' ? b.deltaPct : b[sortField]
-      if (typeof aVal === 'string') {
-        return sortAsc ? aVal.localeCompare(bVal) : bVal.localeCompare(aVal)
-      }
-      return sortAsc ? Number(aVal) - Number(bVal) : Number(bVal) - Number(aVal)
-    })
-  }, [d.forecast, latestActualValue, sortField, sortAsc])
-
   const handleExportForecastCSV = () => {
-    if ((d.historical?.length || 0) === 0 && (d.forecast?.length || 0) === 0) {
+    if ((d.historical?.length || 0) === 0 && (activeForecast?.length || 0) === 0) {
       showToast('No forecast data available to export', 'error')
       return
     }
+    const scenarioLabel = SCENARIO_PRESETS[scenarioId]?.label || `Custom (PPA ${scenarioControls.renewablePpaPct}%, EV ${scenarioControls.fleetEvPct}%, Eff ${scenarioControls.efficiencyPct}%)`
     const metaLines = [
       '# EcoInsight Carbon Emissions Forecast Export',
-      `# Horizon: ${horizon} Months | Category: ${selectedCategory || 'All Categories'} | Model: ${d.modelVersion}`,
+      `# Horizon: ${horizon} Months | Category: ${selectedCategory || 'All Categories'} | Scenario: ${scenarioLabel} | Model: ${d.modelVersion}`,
       `# Exported At: ${new Date().toISOString()}`,
       'Type,Period,Value (tCO2e),Lower 95% CI (tCO2e),Upper 95% CI (tCO2e),Delta vs Latest Actual (%)',
     ]
@@ -608,6 +693,124 @@ export default function Forecast() {
             )}
           </div>
         </div>
+      </div>
+
+      {/* What-If Reduction Scenario Controls */}
+      <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
+        <div
+          className="card-header"
+          style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <div className="card-title">🎛️ What-If Reduction Scenario Controls</div>
+            {scenarioResult.totalAvoided > 0 ? (
+              <span className="badge badge-success" style={{ fontSize: 10 }}>
+                -{scenarioResult.totalAvoided.toLocaleString()} tCO₂e avoided ({horizon}M)
+              </span>
+            ) : (
+              <span className="badge badge-info" style={{ fontSize: 10 }}>Baseline (BAU)</span>
+            )}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            {Object.entries(SCENARIO_PRESETS).map(([key, preset]) => (
+              <button
+                key={key}
+                type="button"
+                className={`btn btn-sm ${scenarioId === key ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => handleScenarioPreset(key)}
+                style={{ fontSize: 11 }}
+              >
+                {preset.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              className="btn btn-sm btn-outline"
+              onClick={() => setShowScenarioPanel(prev => !prev)}
+              style={{ fontSize: 11 }}
+            >
+              {showScenarioPanel ? '▲ Hide Sliders' : '▼ Tune Levers'}
+            </button>
+          </div>
+        </div>
+
+        {showScenarioPanel && (
+          <div className="card-body" style={{ paddingTop: 'var(--space-md)' }}>
+            <div className="grid-3" style={{ gap: 'var(--space-lg)' }}>
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 6 }}>
+                  <label htmlFor="slider-ppa" style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>
+                    ⚡ Renewable Power / PPA
+                  </label>
+                  <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--accent-primary)', fontWeight: 700 }}>
+                    {scenarioControls.renewablePpaPct}%
+                  </span>
+                </div>
+                <input
+                  id="slider-ppa"
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={scenarioControls.renewablePpaPct}
+                  onChange={(e) => handleScenarioSlider('renewablePpaPct', e.target.value)}
+                  style={{ width: '100%', accentColor: 'var(--accent-primary)', cursor: 'pointer' }}
+                />
+                <div style={{ fontSize: 10, color: 'var(--text-tertiary)', marginTop: 4 }}>
+                  Scope 2 grid electricity transition via green tariffs & solar PPAs
+                </div>
+              </div>
+
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 6 }}>
+                  <label htmlFor="slider-ev" style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>
+                    🚛 Fleet Electrification (EV)
+                  </label>
+                  <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--accent-secondary)', fontWeight: 700 }}>
+                    {scenarioControls.fleetEvPct}%
+                  </span>
+                </div>
+                <input
+                  id="slider-ev"
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={scenarioControls.fleetEvPct}
+                  onChange={(e) => handleScenarioSlider('fleetEvPct', e.target.value)}
+                  style={{ width: '100%', accentColor: 'var(--accent-secondary)', cursor: 'pointer' }}
+                />
+                <div style={{ fontSize: 10, color: 'var(--text-tertiary)', marginTop: 4 }}>
+                  Diesel vehicle replacement & HVO100 renewable fuel adoption
+                </div>
+              </div>
+
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 6 }}>
+                  <label htmlFor="slider-eff" style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>
+                    🏭 HVAC & Ops Efficiency
+                  </label>
+                  <span style={{ fontFamily: 'var(--font-mono)', color: '#7c4dff', fontWeight: 700 }}>
+                    {scenarioControls.efficiencyPct}%
+                  </span>
+                </div>
+                <input
+                  id="slider-eff"
+                  type="range"
+                  min={0}
+                  max={40}
+                  step={2}
+                  value={scenarioControls.efficiencyPct}
+                  onChange={(e) => handleScenarioSlider('efficiencyPct', e.target.value)}
+                  style={{ width: '100%', accentColor: '#7c4dff', cursor: 'pointer' }}
+                />
+                <div style={{ fontSize: 10, color: 'var(--text-tertiary)', marginTop: 4 }}>
+                  Smart facility setbacks, heat recovery & server load balancing
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Stats */}
