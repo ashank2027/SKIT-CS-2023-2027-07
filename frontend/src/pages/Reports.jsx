@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import api from '../services/api'
 import { useGlobalToast } from '../context/ToastContext'
 import { mockReports, mockDashboardData } from '../data/mockData'
@@ -31,27 +31,153 @@ export default function Reports() {
   const { showToast } = useGlobalToast()
   const [reports, setReports] = useState([])
   const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [errorState, setErrorState] = useState(null)
   const [showModal, setShowModal] = useState(false)
   const [generating, setGenerating] = useState(false)
   const [form, setForm] = useState(getDefaultForm)
+  const pollTimersRef = useRef(new Map())
 
-  useEffect(() => {
-    loadReports()
+  const clearPollTimer = useCallback((reportId) => {
+    const timer = pollTimersRef.current.get(reportId)
+    if (timer) {
+      clearTimeout(timer)
+      pollTimersRef.current.delete(reportId)
+    }
   }, [])
 
-  const loadReports = async () => {
+  useEffect(() => {
+    return () => {
+      pollTimersRef.current.forEach(timer => clearTimeout(timer))
+      pollTimersRef.current.clear()
+    }
+  }, [])
+
+  const loadReports = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) setErrorState(null)
     try {
       const response = await api.getReports()
       const list = response?.data || response
       setReports(Array.isArray(list) ? list : mockReports)
     } catch (err) {
       if (!err.message?.includes('404') && !err.message?.includes("Can't find")) {
+        setErrorState(err.message || 'Unable to load reports from server.')
         showToast(err.message || 'Unable to load reports from server', 'error')
       }
-      setReports(mockReports)
+      setReports(prev => (prev.length > 0 ? prev : mockReports))
     } finally {
       setLoading(false)
+      setRefreshing(false)
     }
+  }, [showToast])
+
+  useEffect(() => {
+    loadReports()
+  }, [loadReports])
+
+  const startReportPolling = useCallback((report, offlineMode = false) => {
+    const reportId = report.id
+    clearPollTimer(reportId)
+
+    if (offlineMode) {
+      const t1 = setTimeout(() => {
+        setReports(prev =>
+          prev.map(r => (r.id === reportId ? { ...r, status: 'RUNNING' } : r))
+        )
+        const t2 = setTimeout(() => {
+          setReports(prev =>
+            prev.map(r =>
+              r.id === reportId
+                ? {
+                    ...r,
+                    status: 'COMPLETED',
+                    file_reference:
+                      r.file_reference ||
+                      `ecoinsight_${(r.report_type || 'report').toLowerCase()}_${reportId}.pdf`,
+                  }
+                : r
+            )
+          )
+          pollTimersRef.current.delete(reportId)
+          showToast(`${report.report_type} report ready for preview & download!`, 'success')
+        }, 1600)
+        pollTimersRef.current.set(reportId, t2)
+      }, 900)
+      pollTimersRef.current.set(reportId, t1)
+      return
+    }
+
+    let attempts = 0
+    const maxAttempts = 25
+
+    const poll = async () => {
+      attempts++
+      if (attempts > maxAttempts) {
+        pollTimersRef.current.delete(reportId)
+        setReports(prev =>
+          prev.map(r => (r.id === reportId ? { ...r, status: 'FAILED' } : r))
+        )
+        showToast('Report scheduler polling timed out', 'warning')
+        return
+      }
+
+      try {
+        const taskId = report.task_id
+        let nextStatus = null
+        let updatedPayload = null
+
+        if (taskId) {
+          try {
+            const taskRes = await api.getTaskStatus(taskId)
+            nextStatus = taskRes?.status || taskRes?.data?.status || null
+          } catch {
+            // Fall back to GET /reports/:id if task endpoint is unavailable
+          }
+        }
+
+        if (!nextStatus || nextStatus === 'COMPLETED') {
+          const repRes = await api.getReport(reportId)
+          updatedPayload = repRes?.data || repRes
+          nextStatus = updatedPayload?.status || nextStatus
+        }
+
+        if (nextStatus) {
+          setReports(prev =>
+            prev.map(r =>
+              r.id === reportId
+                ? { ...r, ...updatedPayload, status: nextStatus }
+                : r
+            )
+          )
+        }
+
+        if (nextStatus === 'COMPLETED') {
+          pollTimersRef.current.delete(reportId)
+          showToast(`${report.report_type} report completed!`, 'success')
+          return
+        }
+
+        if (nextStatus === 'FAILED') {
+          pollTimersRef.current.delete(reportId)
+          showToast(`${report.report_type} report failed in scheduler`, 'error')
+          return
+        }
+
+        const nextTimer = setTimeout(poll, 2000)
+        pollTimersRef.current.set(reportId, nextTimer)
+      } catch {
+        const retryTimer = setTimeout(poll, 2500)
+        pollTimersRef.current.set(reportId, retryTimer)
+      }
+    }
+
+    const initialTimer = setTimeout(poll, 1500)
+    pollTimersRef.current.set(reportId, initialTimer)
+  }, [clearPollTimer, showToast])
+
+  const handleRefresh = () => {
+    setRefreshing(true)
+    loadReports()
   }
 
   const handleChange = (e) => {
@@ -81,12 +207,18 @@ export default function Reports() {
     }
 
     setGenerating(true)
+    setErrorState(null)
     try {
       let result = null
+      let offlineOrUnmounted = false
+
       try {
         result = await api.createReport(form)
+        if (!result) offlineOrUnmounted = true
       } catch (apiErr) {
-        if (!apiErr.message?.includes('404') && !apiErr.message?.includes("Can't find")) {
+        if (apiErr.message?.includes('404') || apiErr.message?.includes("Can't find")) {
+          offlineOrUnmounted = true
+        } else {
           throw apiErr
         }
       }
@@ -115,16 +247,42 @@ export default function Reports() {
       setReports(prev => [newReport, ...prev])
       setShowModal(false)
       setForm(getDefaultForm())
-      showToast('Report queued in the C++ scheduling engine.', 'success')
+      showToast('Report queued — monitoring C++ scheduler status...', 'info')
+      startReportPolling(newReport, offlineOrUnmounted)
     } catch (err) {
+      setErrorState(err.message || 'Failed to generate report')
       showToast(err.message || 'Failed to generate report', 'error')
     } finally {
       setGenerating(false)
     }
   }
 
+  const handleRetryReport = async (report) => {
+    setReports(prev =>
+      prev.map(r => (r.id === report.id ? { ...r, status: 'QUEUED' } : r))
+    )
+    showToast(`Retrying ${report.report_type} report generation...`, 'info')
+    let offlineMode = false
+    try {
+      const res = await api.retryTask(report.task_id || report.id)
+      if (!res) offlineMode = true
+    } catch (err) {
+      if (err.message?.includes('404') || err.message?.includes("Can't find")) {
+        offlineMode = true
+      } else {
+        setReports(prev =>
+          prev.map(r => (r.id === report.id ? { ...r, status: 'FAILED' } : r))
+        )
+        showToast(err.message || 'Retry failed', 'error')
+        return
+      }
+    }
+    startReportPolling({ ...report, status: 'QUEUED' }, offlineMode)
+  }
+
   const handleDelete = async (id) => {
     if (!confirm('Delete this report?')) return
+    clearPollTimer(id)
     try {
       await api.deleteReport(id)
     } catch (err) {
@@ -154,6 +312,8 @@ export default function Reports() {
     return 'badge-purple'
   }
 
+  const activeJobsCount = reports.filter(r => r.status === 'QUEUED' || r.status === 'RUNNING').length
+
   if (loading) {
     return <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '60vh' }}><div className="loader"></div></div>
   }
@@ -168,11 +328,45 @@ export default function Reports() {
               Generate comprehensive emission reports with analytics, forecasts, and AI recommendations. Reports are processed through the C++ scheduling engine.
             </p>
           </div>
-          <div className="page-header-actions">
+          <div className="page-header-actions" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={handleRefresh} disabled={refreshing}>
+              {refreshing ? '⟳ Syncing...' : '⟳ Refresh'}
+            </button>
             <button type="button" className="btn btn-primary" onClick={() => setShowModal(true)}>+ Generate Report</button>
           </div>
         </div>
       </div>
+
+      {/* Inline Error Banner */}
+      {errorState && (
+        <div
+          role="alert"
+          style={{
+            padding: '12px 16px',
+            marginBottom: 'var(--space-md)',
+            borderRadius: 'var(--radius-sm)',
+            background: 'var(--accent-danger-dim)',
+            border: '1px solid rgba(255, 82, 82, 0.35)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ fontSize: 12, color: 'var(--accent-danger)' }}>
+            <strong>⚠ Report Service Error:</strong> {errorState}
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="btn btn-sm btn-secondary" onClick={handleRefresh}>
+              ↻ Retry
+            </button>
+            <button type="button" className="btn btn-sm btn-outline" onClick={() => setErrorState(null)}>
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Report Stats */}
       <div className="grid-4" style={{ marginBottom: 'var(--space-lg)' }}>
@@ -195,7 +389,14 @@ export default function Reports() {
       {/* Reports Table */}
       <div className="card">
         <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-          <div className="card-title">Report History</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div className="card-title">Report History</div>
+            {activeJobsCount > 0 && (
+              <span className="badge badge-info" style={{ fontSize: 10 }}>
+                ⟳ {activeJobsCount} Active in Scheduler
+              </span>
+            )}
+          </div>
           <div style={{ fontSize: '11px', color: 'var(--text-tertiary)' }}>
             Reports generated via C++ Scheduler → Worker → PDF Pipeline
           </div>
@@ -247,6 +448,15 @@ export default function Reports() {
                         <div style={{ display: 'flex', gap: 4 }}>
                           {report.status === 'COMPLETED' && (
                             <button type="button" className="btn btn-sm btn-primary">📥 Download</button>
+                          )}
+                          {report.status === 'FAILED' && (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-secondary"
+                              onClick={() => handleRetryReport(report)}
+                            >
+                              ↻ Retry
+                            </button>
                           )}
                           <button type="button" className="btn btn-sm btn-outline">👁 View</button>
                           <button
