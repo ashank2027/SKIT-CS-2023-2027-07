@@ -112,9 +112,74 @@ export const mockForecastData = {
 }
 
 export const mockReports = [
-  { id: 1, report_type: 'Quarterly', period_start: '2026-07-01', period_end: '2026-09-30', status: 'COMPLETED', created_at: '2026-09-22T10:00:00Z' },
-  { id: 2, report_type: 'Monthly', period_start: '2026-09-01', period_end: '2026-09-30', status: 'RUNNING', created_at: '2026-09-24T14:30:00Z' },
-  { id: 3, report_type: 'Annual', period_start: '2026-01-01', period_end: '2026-12-31', status: 'QUEUED', created_at: '2026-09-25T08:00:00Z' },
+  {
+    id: 1,
+    report_type: 'Quarterly',
+    scope_filter: 'All Scopes',
+    compliance_standard: 'GHG Protocol',
+    period_start: '2026-07-01',
+    period_end: '2026-09-30',
+    status: 'COMPLETED',
+    task_id: 101,
+    total_co2e: 4120.30,
+    file_reference: 'ecoinsight_q3_2026_ghg_report.pdf',
+    created_at: '2026-09-22T10:00:00Z',
+    summary: 'Q3 2026 enterprise GHG inventory across Frankfurt, Munich, Berlin, and Hamburg facilities. Purchased Electricity (Scope 2) accounted for 48% of gross emissions, with a -2.8% quarter-over-quarter improvement.',
+    breakdown: [
+      { name: 'Electricity (Grid Power)', scope: 'Scope 2', value: 1978.4 },
+      { name: 'Supply Chain & Logistics', scope: 'Scope 3', value: 1124.2 },
+      { name: 'Fleet Diesel Vehicles', scope: 'Scope 1', value: 642.5 },
+      { name: 'Natural Gas Heating', scope: 'Scope 1', value: 375.2 },
+    ],
+    recommendations: [
+      'Transition Frankfurt Data Center to a verified Solar/Wind PPA to cut Scope 2 footprint by ~22%.',
+      'Pilot HVO100 renewable diesel across Munich delivery fleet to reduce Scope 1 fleet emissions.',
+      'Expand Scope 3 supplier CSV ingestion coverage ahead of Q4 CSRD review.',
+    ],
+  },
+  {
+    id: 2,
+    report_type: 'Monthly',
+    scope_filter: 'Scope 2',
+    compliance_standard: 'CSRD',
+    period_start: '2026-09-01',
+    period_end: '2026-09-30',
+    status: 'RUNNING',
+    task_id: 102,
+    total_co2e: 1480.60,
+    file_reference: null,
+    created_at: '2026-09-24T14:30:00Z',
+    summary: 'Monthly Scope 2 electricity audit for CSRD ESRS E1 compliance across European offices.',
+    breakdown: [
+      { name: 'Frankfurt DC Grid', scope: 'Scope 2', value: 940.2 },
+      { name: 'Berlin HQ Power', scope: 'Scope 2', value: 540.4 },
+    ],
+    recommendations: [
+      'Schedule automated off-hours HVAC setbacks in Berlin HQ to lower baseload kWh.',
+    ],
+  },
+  {
+    id: 3,
+    report_type: 'Annual',
+    scope_filter: 'All Scopes',
+    compliance_standard: 'ISO 14064',
+    period_start: '2026-01-01',
+    period_end: '2026-12-31',
+    status: 'QUEUED',
+    task_id: 103,
+    total_co2e: 12450.80,
+    file_reference: null,
+    created_at: '2026-12-20T08:00:00Z',
+    summary: 'Full-year FY 2026 ISO 14064-1 assurance package combining historical ledger actuals and 90-day AI forecast projections.',
+    breakdown: [
+      { name: 'Purchased Electricity', scope: 'Scope 2', value: 5980.0 },
+      { name: 'Supply Chain & Waste', scope: 'Scope 3', value: 3980.8 },
+      { name: 'Fleet & Fuel Combustion', scope: 'Scope 1', value: 2490.0 },
+    ],
+    recommendations: [
+      'Lock in 2027 renewable energy certificates (EACs) before annual audit sign-off.',
+    ],
+  },
 ]
 
 export const mockAnalyticsData = {
