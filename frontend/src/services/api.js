@@ -179,8 +179,12 @@ class ApiService {
   }
 
   // Reports
-  async getReports() {
-    return this.request('/reports')
+  async getReports(params = {}) {
+    const cleanParams = Object.fromEntries(
+      Object.entries(params).filter(([, v]) => v !== '' && v !== null && v !== undefined)
+    )
+    const query = new URLSearchParams(cleanParams).toString()
+    return this.request(`/reports${query ? `?${query}` : ''}`)
   }
 
   async getReport(id) {
@@ -195,6 +199,34 @@ class ApiService {
     return this.request(`/reports/${id}`, { method: 'DELETE' })
   }
 
+  async downloadReport(id) {
+    const token = this.getToken()
+    const headers = token ? { Authorization: `Bearer ${token}` } : {}
+    try {
+      const response = await fetch(`${this.baseUrl}/reports/${id}/download`, { headers })
+      if (response.status === 401) {
+        this.handleUnauthorized()
+        throw new Error('Session expired. Please sign in again.')
+      }
+      if (response.status === 404) {
+        return null
+      }
+      if (!response.ok) {
+        throw new Error(`Report download failed with status ${response.status}`)
+      }
+      const contentType = response.headers.get('content-type') || ''
+      if (contentType.includes('application/json')) {
+        return await response.json()
+      }
+      return { blob: await response.blob(), contentType }
+    } catch (error) {
+      if (error.message === 'Failed to fetch' || error.name === 'TypeError') {
+        return null
+      }
+      throw error
+    }
+  }
+
   // Tasks
   async getTasks() {
     return this.request('/tasks')
@@ -202,6 +234,10 @@ class ApiService {
 
   async getTaskStatus(id) {
     return this.request(`/tasks/${id}/status`)
+  }
+
+  async retryTask(id) {
+    return this.request(`/tasks/${id}/retry`, { method: 'POST' })
   }
 
   // Health

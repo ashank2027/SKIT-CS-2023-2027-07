@@ -78,10 +78,17 @@
  * @typedef {Object} Report
  * @property {number} id
  * @property {number} [user_id]
+ * @property {number|string} [task_id]
  * @property {string} report_type - Monthly | Quarterly | Annual | Custom
+ * @property {string} [scope_filter] - All Scopes | Scope 1 | Scope 2 | Scope 3
+ * @property {string} [compliance_standard] - GHG Protocol | CSRD | ISO 14064 | SEC Climate
  * @property {string} period_start
  * @property {string} period_end
  * @property {string} status - QUEUED | RUNNING | COMPLETED | FAILED
+ * @property {number} [total_co2e]
+ * @property {string} [summary]
+ * @property {Array<{ name: string, value: number, scope?: string }>} [breakdown]
+ * @property {string[]} [recommendations]
  * @property {string} [file_reference]
  * @property {string} [created_at]
  * @property {string} [updated_at]
