@@ -99,8 +99,8 @@ const JWT_SECRET = process.env.JWT_SECRET || 'ecoinsight_jwt_secret_dev_2026_ski
 
 async function runTests() {
   console.log('====================================================');
-  console.log('  ECOINSIGHT BACKEND SUITE: TASKS THROUGH 18 DEC    ');
-  console.log('  (PHASE 21 NOV–18 DEC: PREDICTIVE FORECASTING)     ');
+  console.log('  ECOINSIGHT BACKEND SUITE: TASKS THROUGH 16 JAN    ');
+  console.log('  (PHASE 19 DEC–16 JAN: REPORTS + PDF EXPORT)       ');
   console.log('====================================================\n');
 
   let passed = 0;
@@ -311,6 +311,84 @@ async function runTests() {
     assert.strictEqual(coldStart.historical.length, 0);
     assert.strictEqual(coldStart.forecast.length, 6);
     assert.ok(coldStart.forecast[0].predicted > 0, 'Cold start should provide sensible baseline projection');
+  });
+
+  // Test 7: Reports + PDF — Validation & PDF Generation (19 Dec–16 Jan Phase)
+  await test('Reports + PDF: Input validation and PDF document generation', async () => {
+    const fs = require('fs');
+    const reportController = require('../controllers/reportController');
+    const reportService = require('../services/reportService');
+
+    // 1. Validation: Missing period_start / period_end
+    let capturedError = null;
+    await reportController.createReport(
+      { user: { id: 1 }, body: { report_type: 'Monthly' } },
+      {},
+      (err) => { capturedError = err; }
+    );
+    assert.ok(capturedError, 'Should reject missing reporting period');
+    assert.strictEqual(capturedError.statusCode, 400);
+
+    // 2. Validation: Invalid report_type
+    capturedError = null;
+    await reportController.createReport(
+      { user: { id: 1 }, body: { report_type: 'UNKNOWN_TYPE', period_start: '2026-01-01', period_end: '2026-01-31' } },
+      {},
+      (err) => { capturedError = err; }
+    );
+    assert.ok(capturedError, 'Should reject invalid report_type');
+    assert.strictEqual(capturedError.statusCode, 400);
+
+    // 3. Validation: period_end before period_start
+    capturedError = null;
+    await reportController.createReport(
+      { user: { id: 1 }, body: { report_type: 'Monthly', period_start: '2026-12-31', period_end: '2026-12-01' } },
+      {},
+      (err) => { capturedError = err; }
+    );
+    assert.ok(capturedError, 'Should reject period_end earlier than period_start');
+    assert.strictEqual(capturedError.statusCode, 400);
+
+    // 4. PDF Generation: Generate a real PDF file and verify %PDF- header
+    const { filePath, fileName } = await reportService.generateReportPDF({
+      reportId: 9999,
+      reportType: 'MONTHLY',
+      reportData: {
+        user: { id: 1, name: 'Chetan Sharma', email: 'chetan@ecoinsight.io', organization: 'EcoInsight', industry: 'Tech', location: 'Jaipur' },
+        periodStart: '2026-11-01',
+        periodEnd: '2026-11-30',
+        emissions: {
+          totalCo2e: 1540.5,
+          recordCount: 2,
+          records: [
+            { date: '2026-11-10', category: 'Electricity', activity: 'Grid Electricity', quantity: 1000, unit: 'kWh', co2e: 820.0 },
+            { date: '2026-11-15', category: 'Fuel', activity: 'Diesel Generator', quantity: 268.8, unit: 'litre', co2e: 720.5 },
+          ],
+        },
+        analytics: {
+          highestCategory: 'Electricity',
+          categoryBreakdown: [
+            { name: 'Electricity', value: 820.0, recordCount: 1, scope: 'Scope 2 (Indirect Energy)' },
+            { name: 'Fuel', value: 720.5, recordCount: 1, scope: 'Scope 1 (Direct)' },
+          ],
+          monthlyTrend: [{ period: '2026-11', value: 1540.5 }],
+          locationBreakdown: [{ name: 'Jaipur HQ', value: 1540.5 }],
+          scopeTotals: { 'Scope 1 (Direct)': 720.5, 'Scope 2 (Indirect Energy)': 820.0, 'Scope 3 (Value Chain)': 0 },
+        },
+        forecasts: [
+          { period: '2026-12', predicted: 1480, lower: 1300, upper: 1660 },
+        ],
+        aiRecommendations: '1. Switch 30% of grid power to rooftop solar.\n2. Optimize diesel backup usage.',
+      },
+    });
+
+    assert.ok(fileName.endsWith('.pdf'), 'Generated filename should end with .pdf');
+    assert.ok(fs.existsSync(filePath), 'Generated PDF file must exist on disk');
+    const pdfHeader = fs.readFileSync(filePath).subarray(0, 5).toString('utf8');
+    assert.strictEqual(pdfHeader, '%PDF-', 'Generated file must be a valid PDF binary');
+
+    // Clean up test PDF artifact
+    fs.unlinkSync(filePath);
   });
 
   // Check Database connection for live integration tests
