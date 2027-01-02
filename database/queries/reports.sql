@@ -334,3 +334,261 @@ SELECT
     ) AS completion_rate_pct
 FROM reports r
 WHERE ($1::INTEGER IS NULL OR r.user_id = $1);
+
+
+-- ---------------------------------------------------------
+-- 10. VALIDATE WORKER PDF METADATA PAYLOAD (DRY RUN)
+-- ---------------------------------------------------------
+-- Used by: C++ Scheduler / Backend callback pre-flight validation before
+--          persisting PDF completion metadata into `reports`.
+-- Parameters:
+--   $1 = summary_json (JSONB)
+--   $2 = file_reference (TEXT)
+--   $3 = file_size_bytes (BIGINT)
+
+-- name: validate-report-metadata-payload
+WITH checks AS (
+    SELECT
+        get_report_summary_validation_errors($1::JSONB) AS summary_errors,
+        ($2 IS NOT NULL AND length(btrim($2)) > 0) AS file_ref_valid,
+        ($3 IS NOT NULL AND $3 >= 0) AS file_size_valid
+)
+SELECT
+    (
+        COALESCE(array_length(c.summary_errors, 1), 0) = 0
+        AND c.file_ref_valid
+        AND c.file_size_valid
+    ) AS is_valid,
+    c.file_ref_valid,
+    c.file_size_valid,
+    array_cat(
+        c.summary_errors,
+        array_remove(
+            ARRAY[
+                CASE WHEN NOT c.file_ref_valid THEN 'file_reference must be a non-empty path or URI' END,
+                CASE WHEN NOT c.file_size_valid THEN 'file_size_bytes must be a non-negative integer' END
+            ],
+            NULL
+        )
+    ) AS validation_errors,
+    $1::JSONB AS payload_preview
+FROM checks c;
+
+
+-- ---------------------------------------------------------
+-- 11. COMPLETE REPORT WITH VALIDATED PAYLOAD (ATOMIC CALLBACK)
+-- ---------------------------------------------------------
+-- Used by: C++ Scheduler worker callback finalizing a COMPLETED report.
+-- Guards against invalid summary_json, empty file_reference, negative sizes,
+-- and invalid state transitions (only active states may transition to COMPLETED).
+-- Parameters:
+--   $1 = report_id
+--   $2 = user_id
+--   $3 = file_reference (TEXT, non-empty)
+--   $4 = file_size_bytes (BIGINT, >= 0)
+--   $5 = summary_json (JSONB, must satisfy validate_report_summary_json)
+
+-- name: complete-report-with-validated-payload
+UPDATE reports
+SET
+    status = 'COMPLETED',
+    file_reference = btrim($3),
+    file_size_bytes = $4,
+    summary_json = $5::JSONB,
+    error_message = NULL,
+    generated_at = NOW(),
+    updated_at = NOW()
+WHERE id = $1
+  AND user_id = $2
+  AND status IN ('PENDING', 'QUEUED', 'GENERATING', 'RUNNING')
+  AND ($3 IS NOT NULL AND length(btrim($3)) > 0)
+  AND ($4 IS NOT NULL AND $4 >= 0)
+  AND ($5::JSONB IS NULL OR validate_report_summary_json($5::JSONB))
+RETURNING
+    id,
+    task_id,
+    status,
+    file_reference,
+    file_size_bytes,
+    summary_json,
+    generated_at,
+    updated_at;
+
+
+-- ---------------------------------------------------------
+-- 12. BUILD CANONICAL summary_json FROM PERIOD RECORDS
+-- ---------------------------------------------------------
+-- Used by: Backend report service / C++ PDF worker to assemble a schema-valid
+--          `summary_json` snapshot directly from PostgreSQL actuals.
+-- GHG Scope mapping matches backend `reportService.js`:
+--   - Fuel / Natural Gas -> Scope 1
+--   - Electricity        -> Scope 2
+--   - All others         -> Scope 3
+-- Parameters:
+--   $1 = user_id
+--   $2 = period_start (DATE)
+--   $3 = period_end (DATE)
+--   $4 = compliance_standard (optional, default 'GHG Protocol')
+--   $5 = scope_filter (optional, default 'All Scopes')
+--   $6 = net_zero_progress_pct (optional NUMERIC 0..100)
+
+-- name: build-summary-json-from-period
+WITH scoped_records AS (
+    SELECT
+        r.id,
+        c.name AS category_name,
+        r.co2e,
+        TO_CHAR(r.date, 'YYYY-MM') AS month_period,
+        CASE
+            WHEN LOWER(c.name) LIKE '%fuel%' OR LOWER(c.name) LIKE '%gas%' THEN 'Scope 1'
+            WHEN LOWER(c.name) LIKE '%electricity%' THEN 'Scope 2'
+            ELSE 'Scope 3'
+        END AS ghg_scope
+    FROM emission_records r
+    JOIN emission_categories c ON r.category_id = c.id
+    WHERE r.user_id = $1
+      AND r.date >= $2
+      AND r.date <= $3
+),
+filtered_records AS (
+    SELECT *
+    FROM scoped_records
+    WHERE COALESCE($5, 'All Scopes') = 'All Scopes'
+       OR ghg_scope = $5
+),
+totals AS (
+    SELECT
+        ROUND(COALESCE(SUM(co2e), 0)::NUMERIC, 2) AS total_co2e,
+        ROUND(COALESCE(SUM(co2e) FILTER (WHERE ghg_scope = 'Scope 1'), 0)::NUMERIC, 2) AS scope1,
+        ROUND(COALESCE(SUM(co2e) FILTER (WHERE ghg_scope = 'Scope 2'), 0)::NUMERIC, 2) AS scope2,
+        ROUND(COALESCE(SUM(co2e) FILTER (WHERE ghg_scope = 'Scope 3'), 0)::NUMERIC, 2) AS scope3,
+        COUNT(id)::INTEGER AS record_count
+    FROM filtered_records
+),
+top_cat AS (
+    SELECT category_name AS top_category
+    FROM filtered_records
+    GROUP BY category_name
+    ORDER BY SUM(co2e) DESC
+    LIMIT 1
+),
+peak_mo AS (
+    SELECT month_period AS peak_month
+    FROM filtered_records
+    GROUP BY month_period
+    ORDER BY SUM(co2e) DESC
+    LIMIT 1
+),
+cat_breakdown AS (
+    SELECT COALESCE(
+        jsonb_agg(
+            jsonb_build_object(
+                'category_name', category_name,
+                'scope', ghg_scope,
+                'total_co2e', cat_total
+            ) ORDER BY cat_total DESC
+        ),
+        '[]'::JSONB
+    ) AS category_breakdown
+    FROM (
+        SELECT
+            category_name,
+            ghg_scope,
+            ROUND(SUM(co2e)::NUMERIC, 2) AS cat_total
+        FROM filtered_records
+        GROUP BY category_name, ghg_scope
+    ) cb
+)
+SELECT jsonb_strip_nulls(
+    jsonb_build_object(
+        'schema_version', '1.0',
+        'total_co2e', t.total_co2e,
+        'scope1', t.scope1,
+        'scope2', t.scope2,
+        'scope3', t.scope3,
+        'top_category', COALESCE(tc.top_category, 'None'),
+        'record_count', t.record_count,
+        'peak_month', pm.peak_month,
+        'compliance_standard', COALESCE($4, 'GHG Protocol'),
+        'scope_filter', COALESCE($5, 'All Scopes'),
+        'net_zero_progress_pct', $6::NUMERIC,
+        'category_breakdown', cb.category_breakdown
+    )
+) AS summary_json
+FROM totals t
+LEFT JOIN top_cat tc ON TRUE
+LEFT JOIN peak_mo pm ON TRUE
+CROSS JOIN cat_breakdown cb;
+
+
+-- ---------------------------------------------------------
+-- 13. AUDIT INVALID OR INCOMPLETE REPORT PAYLOADS
+-- ---------------------------------------------------------
+-- Used by: Compliance / QA verification job checking COMPLETED reports for
+--          missing artifacts or malformed `summary_json` metadata.
+-- Parameters: $1 = user_id (optional, NULL audits all users)
+
+-- name: audit-invalid-report-payloads
+SELECT
+    r.id,
+    r.user_id,
+    r.task_id,
+    r.report_type,
+    r.status,
+    r.file_reference,
+    r.file_size_bytes,
+    r.generated_at,
+    (r.file_reference IS NULL OR length(btrim(r.file_reference)) = 0) AS missing_file_ref,
+    (r.file_size_bytes IS NULL) AS missing_file_size,
+    (r.generated_at IS NULL) AS missing_generated_at,
+    (r.summary_json IS NULL) AS missing_summary_json,
+    get_report_summary_validation_errors(r.summary_json) AS summary_errors
+FROM reports r
+WHERE ($1::INTEGER IS NULL OR r.user_id = $1)
+  AND r.status = 'COMPLETED'
+  AND (
+      r.file_reference IS NULL
+      OR length(btrim(r.file_reference)) = 0
+      OR r.file_size_bytes IS NULL
+      OR r.generated_at IS NULL
+      OR r.summary_json IS NULL
+      OR NOT validate_report_summary_json(r.summary_json)
+  )
+ORDER BY r.updated_at DESC;
+
+
+-- ---------------------------------------------------------
+-- 14. LIST REPORTS BY COMPLIANCE STANDARD / SCOPE FILTER (GIN)
+-- ---------------------------------------------------------
+-- Used by: GET /api/reports with metadata filtering powered by `idx_reports_summary_json_gin`
+-- Parameters:
+--   $1 = user_id
+--   $2 = compliance_standard (optional, e.g. 'GHG Protocol', 'CSRD', 'ISO 14064', 'SEC Climate')
+--   $3 = scope_filter (optional, e.g. 'All Scopes', 'Scope 1', 'Scope 2', 'Scope 3')
+--   $4 = limit (defaults to 50)
+--   $5 = offset (defaults to 0)
+
+-- name: list-reports-by-metadata-filter
+SELECT
+    r.id,
+    r.report_type,
+    r.period_start,
+    r.period_end,
+    r.status,
+    r.file_reference,
+    r.file_size_bytes,
+    r.download_count,
+    r.summary_json->>'compliance_standard' AS compliance_standard,
+    r.summary_json->>'scope_filter' AS scope_filter,
+    (r.summary_json->>'total_co2e')::NUMERIC AS total_co2e,
+    r.summary_json->>'top_category' AS top_category,
+    r.generated_at,
+    r.created_at
+FROM reports r
+WHERE r.user_id = $1
+  AND r.summary_json IS NOT NULL
+  AND ($2::TEXT IS NULL OR r.summary_json @> jsonb_build_object('compliance_standard', $2))
+  AND ($3::TEXT IS NULL OR r.summary_json @> jsonb_build_object('scope_filter', $3))
+ORDER BY r.created_at DESC
+LIMIT COALESCE($4, 50)
+OFFSET COALESCE($5, 0);
