@@ -7,7 +7,7 @@ This implementation supports:
 - **Phase 8: Calculator + CSV + Advanced Analytics** (08 October 2026): 40+ international factors, bulk import engine, and multi-dimensional analytics.
 - **Phase 9: AI Copilot Architecture, Search, Token Rate-Limiting & Real-Time Streaming** (24 October – 20 November 2026): SSE streaming lifecycle, latency SLA percentiles, and multi-turn context budgeting.
 - **Phase 10: Forecasting Data Layer & Historical Feeds** (21 November – 18 December 2026): Time-series model feeds, 90-day predictive projections, confidence intervals, and actual-vs-predicted comparative analysis.
-- **Phase 11: Reports & PDF Export Metadata** (19 December – 30 December 2026): Background scheduler task linkage, audit downloads, PDF payload tracking, and single-query comprehensive period reporting.
+- **Phase 11: Reports & PDF Export Metadata** (19 December 2026 – 02 January 2027): Background scheduler task linkage, audit downloads, PDF payload tracking, single-query comprehensive period reporting, and canonical `summary_json` schema validation.
 
 ## Structure
 
@@ -29,7 +29,9 @@ database/
 │   ├── 006_phase10_forecasting.sql     # Phase 10 predictive forecasts table & indexes
 │   ├── 006_phase10_forecasting_down.sql# Phase 10 rollback migration
 │   ├── 007_phase11_reports_expansion.sql      # Phase 11 expanded report metadata & scheduler linking
-│   └── 007_phase11_reports_expansion_down.sql # Phase 11 rollback migration
+│   ├── 007_phase11_reports_expansion_down.sql # Phase 11 rollback migration
+│   ├── 008_phase11_summary_json_validation.sql      # Phase 11 summary_json schema validation & GIN index
+│   └── 008_phase11_summary_json_validation_down.sql # Phase 11 validation rollback migration
 ├── queries/
 │   ├── users.sql                      # User auth, registration, and profile queries
 │   ├── emissions.sql                  # Emission CRUD, batch import, and factor lookups
@@ -43,7 +45,8 @@ database/
 ├── tests/
 │   ├── test_phase9_streaming_integration.sql # Phase 9 streaming & SLA benchmark test suite
 │   ├── test_phase10_forecasting.sql          # Phase 10 forecasting schema & accuracy verification suite
-│   └── test_phase11_reports_expansion.sql    # Phase 11 report metadata & comprehensive PDF query suite
+│   ├── test_phase11_reports_expansion.sql    # Phase 11 report metadata & comprehensive PDF query suite
+│   └── test_phase11_summary_json_validation.sql # Phase 11 summary_json payload validation test suite
 └── README.md                          # This architecture and operations documentation
 ```
 
@@ -81,8 +84,9 @@ psql -U postgres -d ecoinsight -f migrations/005_phase9_ai_streaming_integration
 # 5. Run Phase 10 migration (Forecasting Data Layer)
 psql -U postgres -d ecoinsight -f migrations/006_phase10_forecasting.sql
 
-# 6. Run Phase 11 migration (Reports Expansion & PDF Export Metadata)
+# 6. Run Phase 11 migrations (Reports Expansion & summary_json Payload Validation)
 psql -U postgres -d ecoinsight -f migrations/007_phase11_reports_expansion.sql
+psql -U postgres -d ecoinsight -f migrations/008_phase11_summary_json_validation.sql
 
 # 7. Insert comprehensive development seed data
 psql -U postgres -d ecoinsight -f seed.sql
@@ -91,6 +95,7 @@ psql -U postgres -d ecoinsight -f seed.sql
 psql -U postgres -d ecoinsight -f tests/test_phase9_streaming_integration.sql
 psql -U postgres -d ecoinsight -f tests/test_phase10_forecasting.sql
 psql -U postgres -d ecoinsight -f tests/test_phase11_reports_expansion.sql
+psql -U postgres -d ecoinsight -f tests/test_phase11_summary_json_validation.sql
 ```
 
 ## Seed Dataset Statistics (Current as of 30 December 2026)
@@ -114,4 +119,11 @@ psql -U postgres -d ecoinsight -f tests/test_phase11_reports_expansion.sql
 - **Reports & PDF Export (Phase 11)**:
   - `queries/reports.sql` links reports directly to C++ scheduler tasks via `task_id`.
   - `get-comprehensive-period-report` executes a single optimized query aggregating total CO2e, active categories, sectoral percentages as JSON, peak emitting month, and top 5 activities for PDF generation.
-  - `update-report-status` handles C++ worker callbacks on completion, updating file paths, sizes, and JSON summaries.
+  - `validate-report-metadata-payload` and `complete-report-with-validated-payload` guard C++ worker / backend callbacks against malformed `summary_json` or empty `file_reference` values.
+  - `build-summary-json-from-period` generates canonical, schema-valid `summary_json` snapshots matching `validate_report_summary_json()`.
+  - `audit-invalid-report-payloads` surfaces any incomplete or malformed `COMPLETED` reports with diagnostic errors.
+  - `list-reports-by-metadata-filter` filters reports by `compliance_standard` and `scope_filter` via `idx_reports_summary_json_gin`.
+  - Canonical `summary_json` contract:
+    - **Required**: `total_co2e` (number >= 0), `scope1` (number >= 0), `scope2` (number >= 0), `scope3` (number >= 0), `top_category` (non-empty string).
+    - **Optional**: `schema_version` (non-empty string), `net_zero_progress_pct` (0–100), `record_count` (integer >= 0), `peak_month` (`YYYY-MM`), `compliance_standard` (`GHG Protocol` | `CSRD` | `ISO 14064` | `SEC Climate`), `scope_filter` (`All Scopes` | `Scope 1` | `Scope 2` | `Scope 3`), `category_breakdown` / `breakdown` (JSON array).
+    - **Cross-field rule**: When `scope_filter` is omitted or `'All Scopes'`, `|total_co2e - (scope1 + scope2 + scope3)| <= 0.10`.

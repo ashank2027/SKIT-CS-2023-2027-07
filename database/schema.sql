@@ -3,7 +3,7 @@
 -- ============================================================================
 -- Author:  Bhavya Chautharamani (Lead Database Engineer)
 -- Project: EcoInsight (SKIT-CS-2023-2027-07)
--- Phase:   Phase 11 (Completed to 30 December 2026)
+-- Phase:   Phase 11 (PDF Payload Validation Completed — 02 January 2027)
 -- 
 -- This schema implements the shared database contract defined in:
 --   - EcoInsight_Complete_Project_Master_Document
@@ -221,11 +221,159 @@ CREATE INDEX IF NOT EXISTS idx_tasks_type ON tasks (task_type);
 
 
 -- ============================================================================
--- 6. REPORTS (Phase 11 Enhanced — 30 December 2026)
+-- 6. REPORTS (Phase 11 Enhanced — 02 January 2027)
 -- ============================================================================
 -- Report metadata & PDF artifact reference management.
+-- Includes `summary_json` schema validation for C++ worker & backend payloads.
 -- Consumed by: POST/GET/DELETE /api/reports, C++ Scheduler PDF engine.
 -- ============================================================================
+
+CREATE OR REPLACE FUNCTION get_report_summary_validation_errors(payload JSONB)
+RETURNS TEXT[]
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+DECLARE
+    v_errors        TEXT[] := ARRAY[]::TEXT[];
+    v_key           TEXT;
+    v_num           NUMERIC;
+    v_total         NUMERIC;
+    v_scope1        NUMERIC;
+    v_scope2        NUMERIC;
+    v_scope3        NUMERIC;
+    v_scope_filter  TEXT;
+    v_required_nums TEXT[] := ARRAY['total_co2e', 'scope1', 'scope2', 'scope3'];
+    v_valid_stds    TEXT[] := ARRAY['GHG Protocol', 'CSRD', 'ISO 14064', 'SEC Climate'];
+    v_valid_filters TEXT[] := ARRAY['All Scopes', 'Scope 1', 'Scope 2', 'Scope 3'];
+BEGIN
+    IF payload IS NULL THEN
+        RETURN v_errors;
+    END IF;
+
+    IF jsonb_typeof(payload) <> 'object' THEN
+        v_errors := array_append(v_errors, 'summary_json must be a JSON object');
+        RETURN v_errors;
+    END IF;
+
+    FOREACH v_key IN ARRAY v_required_nums LOOP
+        IF NOT (payload ? v_key) THEN
+            v_errors := array_append(v_errors, format('missing required key: %s', v_key));
+        ELSIF jsonb_typeof(payload->v_key) <> 'number' THEN
+            v_errors := array_append(v_errors, format('%s must be a number', v_key));
+        ELSE
+            v_num := (payload->>v_key)::NUMERIC;
+            IF v_num < 0 THEN
+                v_errors := array_append(v_errors, format('%s must be >= 0', v_key));
+            END IF;
+
+            IF v_key = 'total_co2e' THEN v_total := v_num;
+            ELSIF v_key = 'scope1' THEN v_scope1 := v_num;
+            ELSIF v_key = 'scope2' THEN v_scope2 := v_num;
+            ELSIF v_key = 'scope3' THEN v_scope3 := v_num;
+            END IF;
+        END IF;
+    END LOOP;
+
+    IF NOT (payload ? 'top_category') THEN
+        v_errors := array_append(v_errors, 'missing required key: top_category');
+    ELSIF jsonb_typeof(payload->'top_category') <> 'string'
+       OR length(btrim(payload->>'top_category')) = 0 THEN
+        v_errors := array_append(v_errors, 'top_category must be a non-empty string');
+    END IF;
+
+    IF (payload ? 'net_zero_progress_pct') AND jsonb_typeof(payload->'net_zero_progress_pct') <> 'null' THEN
+        IF jsonb_typeof(payload->'net_zero_progress_pct') <> 'number' THEN
+            v_errors := array_append(v_errors, 'net_zero_progress_pct must be a number');
+        ELSIF (payload->>'net_zero_progress_pct')::NUMERIC < 0
+           OR (payload->>'net_zero_progress_pct')::NUMERIC > 100 THEN
+            v_errors := array_append(v_errors, 'net_zero_progress_pct must be between 0 and 100');
+        END IF;
+    END IF;
+
+    IF (payload ? 'record_count') AND jsonb_typeof(payload->'record_count') <> 'null' THEN
+        IF jsonb_typeof(payload->'record_count') <> 'number' THEN
+            v_errors := array_append(v_errors, 'record_count must be an integer');
+        ELSE
+            v_num := (payload->>'record_count')::NUMERIC;
+            IF v_num < 0 OR trunc(v_num) <> v_num THEN
+                v_errors := array_append(v_errors, 'record_count must be a non-negative integer');
+            END IF;
+        END IF;
+    END IF;
+
+    IF (payload ? 'compliance_standard') AND jsonb_typeof(payload->'compliance_standard') <> 'null' THEN
+        IF jsonb_typeof(payload->'compliance_standard') <> 'string'
+           OR NOT ((payload->>'compliance_standard') = ANY (v_valid_stds)) THEN
+            v_errors := array_append(
+                v_errors,
+                'compliance_standard must be one of: GHG Protocol, CSRD, ISO 14064, SEC Climate'
+            );
+        END IF;
+    END IF;
+
+    IF (payload ? 'scope_filter') AND jsonb_typeof(payload->'scope_filter') <> 'null' THEN
+        IF jsonb_typeof(payload->'scope_filter') <> 'string'
+           OR NOT ((payload->>'scope_filter') = ANY (v_valid_filters)) THEN
+            v_errors := array_append(
+                v_errors,
+                'scope_filter must be one of: All Scopes, Scope 1, Scope 2, Scope 3'
+            );
+        ELSE
+            v_scope_filter := payload->>'scope_filter';
+        END IF;
+    END IF;
+
+    IF (payload ? 'peak_month') AND jsonb_typeof(payload->'peak_month') <> 'null' THEN
+        IF jsonb_typeof(payload->'peak_month') <> 'string'
+           OR (payload->>'peak_month') !~ '^\d{4}-(0[1-9]|1[0-2])$' THEN
+            v_errors := array_append(v_errors, 'peak_month must match YYYY-MM format');
+        END IF;
+    END IF;
+
+    IF (payload ? 'category_breakdown') AND jsonb_typeof(payload->'category_breakdown') <> 'null' THEN
+        IF jsonb_typeof(payload->'category_breakdown') <> 'array' THEN
+            v_errors := array_append(v_errors, 'category_breakdown must be a JSON array');
+        END IF;
+    END IF;
+
+    IF (payload ? 'breakdown') AND jsonb_typeof(payload->'breakdown') <> 'null' THEN
+        IF jsonb_typeof(payload->'breakdown') <> 'array' THEN
+            v_errors := array_append(v_errors, 'breakdown must be a JSON array');
+        END IF;
+    END IF;
+
+    IF (payload ? 'schema_version') AND jsonb_typeof(payload->'schema_version') <> 'null' THEN
+        IF jsonb_typeof(payload->'schema_version') <> 'string'
+           OR length(btrim(payload->>'schema_version')) = 0 THEN
+            v_errors := array_append(v_errors, 'schema_version must be a non-empty string');
+        END IF;
+    END IF;
+
+    IF v_total IS NOT NULL AND v_scope1 IS NOT NULL AND v_scope2 IS NOT NULL AND v_scope3 IS NOT NULL THEN
+        IF COALESCE(v_scope_filter, 'All Scopes') = 'All Scopes'
+           AND abs(v_total - (v_scope1 + v_scope2 + v_scope3)) > 0.10 THEN
+            v_errors := array_append(
+                v_errors,
+                format(
+                    'scope sum mismatch: scope1+scope2+scope3 (%s) differs from total_co2e (%s) by more than 0.10',
+                    v_scope1 + v_scope2 + v_scope3,
+                    v_total
+                )
+            );
+        END IF;
+    END IF;
+
+    RETURN v_errors;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION validate_report_summary_json(payload JSONB)
+RETURNS BOOLEAN
+LANGUAGE sql
+IMMUTABLE
+AS $$
+    SELECT COALESCE(array_length(get_report_summary_validation_errors(payload), 1), 0) = 0;
+$$;
 
 CREATE TABLE IF NOT EXISTS reports (
     id              SERIAL PRIMARY KEY,
@@ -268,16 +416,28 @@ CREATE TABLE IF NOT EXISTS reports (
     updated_at      TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
 
     -- End date must be after start date
-    CHECK (period_end >= period_start)
+    CHECK (period_end >= period_start),
+
+    -- Enforce canonical summary_json payload schema (Phase 11 Task 1)
+    CONSTRAINT chk_reports_summary_json_valid
+        CHECK (validate_report_summary_json(summary_json)),
+
+    -- COMPLETED reports must always carry a non-empty PDF file_reference
+    CONSTRAINT chk_reports_completed_file_ref
+        CHECK (
+            status <> 'COMPLETED'
+            OR (file_reference IS NOT NULL AND length(btrim(file_reference)) > 0)
+        )
 );
 
--- Indexes for user-scoped pagination and scheduler task integration
+-- Indexes for user-scoped pagination, scheduler integration, and JSONB metadata filtering
 CREATE INDEX IF NOT EXISTS idx_reports_user_created ON reports (user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_reports_user ON reports (user_id);
 CREATE INDEX IF NOT EXISTS idx_reports_task_id ON reports (task_id) WHERE task_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_reports_status_created ON reports (status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_reports_status ON reports (status);
 CREATE INDEX IF NOT EXISTS idx_reports_period_range ON reports (user_id, period_start, period_end);
+CREATE INDEX IF NOT EXISTS idx_reports_summary_json_gin ON reports USING gin (summary_json jsonb_path_ops) WHERE summary_json IS NOT NULL;
 
 
 

@@ -597,19 +597,19 @@ INSERT INTO reports (
     (1, 1, 2, 'SUSTAINABILITY', '2026-07-01', '2026-09-30', 'COMPLETED',
         '/storage/reports/2026_q3_sustainability_user1.pdf',
         1845200, 5, '2026-10-02 11:30:00+00', NULL,
-        '{"total_co2e": 12806.0, "scope1": 449.6, "scope2": 12218.0, "scope3": 138.4, "top_category": "Electricity", "net_zero_progress_pct": 14.5}'::jsonb,
+        '{"schema_version": "1.0", "total_co2e": 12667.6, "scope1": 161.6, "scope2": 12218.0, "scope3": 288.0, "top_category": "Electricity", "record_count": 5, "peak_month": "2026-07", "compliance_standard": "GHG Protocol", "scope_filter": "All Scopes", "net_zero_progress_pct": 14.5}'::jsonb,
         '2026-10-02 11:28:00+00', '2026-10-02 11:30:00+00'),
 
     (2, 1, 3, 'MONTHLY',        '2026-11-01', '2026-11-30', 'COMPLETED',
         '/storage/reports/2026_11_monthly_user1.pdf',
         1254300, 2, '2026-12-02 09:15:00+00', NULL,
-        '{"total_co2e": 3814.2, "scope1": 158.2, "scope2": 3608.0, "scope3": 48.0, "top_category": "Electricity", "net_zero_progress_pct": 16.8}'::jsonb,
+        '{"schema_version": "1.0", "total_co2e": 3562.98, "scope1": 0.0, "scope2": 3485.0, "scope3": 77.98, "top_category": "Electricity", "record_count": 3, "peak_month": "2026-11", "compliance_standard": "ISO 14064", "scope_filter": "All Scopes", "net_zero_progress_pct": 16.8}'::jsonb,
         '2026-12-02 09:12:00+00', '2026-12-02 09:15:00+00'),
 
     (3, 2, 4, 'QUARTERLY',      '2026-07-01', '2026-09-30', 'COMPLETED',
         '/storage/reports/2026_q3_manufacturing_user2.pdf',
         2450800, 8, '2026-10-05 14:20:00+00', NULL,
-        '{"total_co2e": 38538.0, "scope1": 7034.0, "scope2": 31566.0, "scope3": -62.0, "top_category": "Electricity", "net_zero_progress_pct": 8.2}'::jsonb,
+        '{"schema_version": "1.0", "total_co2e": 39242.4, "scope1": 6968.0, "scope2": 31570.0, "scope3": 704.4, "top_category": "Electricity", "record_count": 5, "peak_month": "2026-08", "compliance_standard": "CSRD", "scope_filter": "All Scopes", "net_zero_progress_pct": 8.2}'::jsonb,
         '2026-10-05 14:18:00+00', '2026-10-05 14:20:00+00'),
 
     (4, 3, 6, 'MONTHLY',        '2026-12-01', '2026-12-31', 'RUNNING',
